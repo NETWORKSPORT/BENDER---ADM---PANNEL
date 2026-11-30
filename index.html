@@ -315,6 +315,7 @@ legend{font:600 15px var(--display);margin-bottom:12px;padding:0;color:var(--acc
 .scan .search:focus{outline:none}
 .scan:focus-within{border-color:var(--gold);box-shadow:0 0 0 3px var(--glow)}
 .scan .muted{font-size:12.5px;white-space:nowrap}
+#pendFloat{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;border:1px solid var(--gold);border-radius:14px;background:var(--surface);box-shadow:0 12px 34px rgba(0,0,0,.35);animation:pfIn .2s ease}#pendFloat span{display:flex;flex-direction:column;margin-right:6px}#pendFloat b{font-size:14px}#pendFloat small{font-size:12px;color:var(--muted)}@keyframes pfIn{from{transform:translateY(12px);opacity:0}}body:has(#pendFloat) .toast{bottom:96px!important}@media (max-width:640px){#pendFloat{left:12px;right:12px;bottom:12px;flex-wrap:wrap}}
 .pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
 .pcard[data-drop]{transition:border-color .12s, background .12s, box-shadow .12s}
 body.dnd-on .pcard[data-drop]{border-style:dashed}
@@ -1255,7 +1256,9 @@ function ask(title, msg, okLabel, danger){
   });
 }
 let tt;
+let PEND_TS = 0;
 function toast(msg, err){
+  if(!err && typeof PEND!=='undefined' && PEND.length && Date.now()-PEND_TS < 2000 && !/guardar cambios|guardad[oa]s?\b.*sheets|descartad/i.test(msg)) msg = String(msg).replace(/\.?\s*$/,'') + '. Falta pulsar «Guardar cambios» para que quede guardado.';
   document.querySelectorAll('.toast').forEach(t=>t.remove());
   const t = document.createElement('div'); t.className='toast'+(err?' err':''); t.setAttribute('role','status'); t.textContent=msg;
   document.body.appendChild(t); clearTimeout(tt); tt=setTimeout(()=>t.remove(), err?5200:2800);
@@ -2283,6 +2286,10 @@ function pendLista(){
 }
 function pendTotal(){ return PEND.length + rcPend(); }
 function updPend(){
+  const n0 = pendTotal(); let fl = document.getElementById('pendFloat');
+  if(confirmaAdmin() && n0){ if(!fl){ fl = document.createElement('div'); fl.id = 'pendFloat'; fl.setAttribute('role','status'); document.body.appendChild(fl); }
+    fl.innerHTML = `<span><b>${n0} ${n0===1?'cambio':'cambios'} sin guardar</b><small>No se guardan hasta que pulses Guardar cambios.</small></span><button class="btn sm quiet" data-act="pend-descartar">Descartar</button><button class="btn sm gold" data-act="pend-guardar">Guardar cambios</button>`; }
+  else if(fl) fl.remove();
   const el = $('#pendBox'); if(!el) return; const n = pendTotal();
   el.innerHTML = confirmaAdmin() ? `${n?`<span class="pend-n">${n} ${n===1?'cambio':'cambios'} sin guardar</span><button class="btn sm quiet" data-act="pend-descartar">Descartar</button>`:''}<button class="btn sm ${n?'gold':''}" data-act="pend-guardar" ${n?'':'disabled'}>Guardar cambios</button>` : '';
   updSync();
@@ -2323,7 +2330,7 @@ function updSync(){
 }
 function enqueue(fn){ inflight++; updSync(); QUEUE = QUEUE.then(fn).catch(()=>{}).finally(()=>{ inflight--; updSync(); }); return QUEUE; }
 function sheetPut(col, id, data){
-  if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'put', col, id, data:clone(data)}); updPend(); return; }
+  if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'put', col, id, data:clone(data)}); PEND_TS = Date.now(); updPend(); return; }
   BATCH = BATCH.filter(x=>!(x.col===col && x.id===id)); BATCH.push({col, id, data}); updSync();
   clearTimeout(btimer); btimer = setTimeout(flushBatch, 350);
 }
@@ -2332,7 +2339,7 @@ function flushBatch(){
   enqueue(async ()=>{ for(let i=0;i<items.length;i+=80){ const j = await api('bulk', {items:items.slice(i,i+80)}); if(!j.ok){ toast('No se guardó en Google Sheets: '+j.error, true); break; } } });
 }
 function sheetDel(col, id){
-  if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'del', col, id}); updPend(); return; }
+  if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'del', col, id}); PEND_TS = Date.now(); updPend(); return; }
   BATCH = BATCH.filter(x=>!(x.col===col && x.id===id));
   enqueue(async ()=>{ const j = await api('del', {col, id}); if(!j.ok) toast('No se borró en Google Sheets: '+j.error, true); });
 }
