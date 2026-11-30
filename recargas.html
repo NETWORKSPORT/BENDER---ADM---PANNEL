@@ -1961,9 +1961,9 @@ function guardarAccionAdmin(){
   RCOLS.forEach(c=>{ const sn = LV.snap[c] = LV.snap[c]||{};
     Object.entries(R[c]).forEach(([id,v])=>{ const js = JSON.stringify(v); if(sn[id]===js) return; if(sn[id]===undefined && vacio(c,id,v)) return; if(LV.pk[c+'|'+id]===js) return; sn[id] = js; delete LV.pk[c+'|'+id]; puts.push({col:c, id, data:v}); });
     Object.keys(sn).forEach(id=>{ if(!(id in R[c]) && LV.pk[c+'|'+id]!=='__del'){ delete sn[id]; dels.push({col:c, id}); } }); });
-  fotos.forEach(f=>encolar(async ()=>{ const j = await rcApi('foto.put', {id:f.id, data:f.data, col:'rmv'}); if(!j.ok) toast('No se guardó una foto: '+j.error, true); }));
+  fotos.forEach(f=>encolar(()=>rcEnviarFoto(f)));
   if(puts.length){ LV.batch = LV.batch.filter(b=>!puts.some(p=>p.col===b.col && p.id===b.id)).concat(puts); clearTimeout(LV.bt); LV.bt = setTimeout(enviarLote, 150); }
-  dels.forEach(d=>encolar(async ()=>{ const j = await rcApi('del', d); if(!j.ok) toast('No se borró en Google Sheets: '+j.error, true); }));
+  dels.forEach(d=>{ rcQuitarFallo(d.col, d.id); encolar(()=>rcEnviarDel(d)); });
 }
 function rcDiff(){ const R = toRecords(S), out = [];
   RCOLS.forEach(c=>{ const sn = LV.snap[c]||{};
@@ -1986,21 +1986,56 @@ function liveSave(){
     Object.entries(R[c]).forEach(([id,v])=>{ const js = JSON.stringify(v); if(sn[id]===js) return; if(sn[id]===undefined && vacio(c,id,v)) return; sn[id] = js; puts.push({col:c, id, data:v}); });
     Object.keys(sn).forEach(id=>{ if(!(id in R[c])){ delete sn[id]; dels.push({col:c, id}); } }); });
   if(!fotos.length && !puts.length && !dels.length) return;
-  fotos.forEach(f=>encolar(async ()=>{ const j = await rcApi('foto.put', {id:f.id, data:f.data, col:'rmv'}); if(!j.ok) toast('No se guardó una foto: '+j.error, true); }));
+  fotos.forEach(f=>encolar(()=>rcEnviarFoto(f)));
   LV.batch = LV.batch.filter(b=>!puts.some(p=>p.col===b.col && p.id===b.id)).concat(puts);
   clearTimeout(LV.bt); LV.bt = setTimeout(enviarLote, 450);
-  dels.forEach(d=>encolar(async ()=>{ const j = await rcApi('del', d); if(!j.ok) toast('No se borró en Google Sheets: '+j.error, true); }));
+  dels.forEach(d=>{ rcQuitarFallo(d.col, d.id); encolar(()=>rcEnviarDel(d)); });
   syncPill();
 }
 function enviarLote(){
   const items = LV.batch; LV.batch = []; if(!items.length) return;
-  encolar(async ()=>{ for(let i=0;i<items.length;i+=60){ const part = items.slice(i,i+60); const j = await rcApi('bulk', {items:part});
-    if(!j.ok){ part.forEach(it=>{ if(LV.snap[it.col]) delete LV.snap[it.col][it.id]; }); toast('No se guardó en Google Sheets: '+j.error, true); break; } } });
+  encolar(()=>rcEnviarItems(items));
+}
+/* ---- guardado a prueba de fallos: lo que no entra a Google Sheets se guarda en este navegador y se reintenta solo ---- */
+const RC_FKEY = () => 'benderam-rc-fallidos-' + (SES && SES.usuario || 'anon');
+LV.fail = []; try{ LV.fail = JSON.parse(localStorage.getItem('benderam-rc-fallidos-' + ((JSON.parse(localStorage.getItem('benderam-sesion')||'{}')||{}).usuario||'anon'))||'[]'); }catch(e){ LV.fail = []; }
+LV.fotoFail = []; try{ LV.fotoFail = JSON.parse(localStorage.getItem('benderam-rc-fotosfall-' + ((JSON.parse(localStorage.getItem('benderam-sesion')||'{}')||{}).usuario||'anon'))||'[]'); }catch(e){ LV.fotoFail = []; }
+function rcGuardarFotosFall(){ try{ localStorage.setItem('benderam-rc-fotosfall-' + (SES && SES.usuario || 'anon'), JSON.stringify(LV.fotoFail)); }catch(e){ toast('No hay espacio para guardar la foto pendiente en este navegador. No cierres la página hasta que se guarde.', true); } }
+function rcGuardarFallos(){ try{ localStorage.setItem(RC_FKEY(), JSON.stringify(LV.fail)); }catch(e){} syncPill(); }
+function rcQuitarFallo(col, id){ const n = LV.fail.length; LV.fail = LV.fail.filter(x=>!(x.col===col && x.id===id)); if(n!==LV.fail.length) rcGuardarFallos(); }
+function rcMarcarFallo(it, error, t){ LV.fail = LV.fail.filter(x=>!(x.col===it.col && x.id===it.id)); LV.fail.push({t:t||'put', col:it.col, id:it.id, data:it.data, error:String(error||''), at:Date.now()}); if(LV.snap[it.col]) delete LV.snap[it.col][it.id]; }
+async function rcEnviarItems(items){
+  for(let i=0;i<items.length;i+=60){ const part = items.slice(i,i+60);
+    const big = part.filter(it=>JSON.stringify(it.data||{}).length>48000); big.forEach(it=>rcMarcarFallo(it, 'Registro demasiado grande para Google Sheets'));
+    const ok = part.filter(it=>!big.includes(it)); if(!ok.length) continue;
+    const j = await rcApi('bulk', {items:ok});
+    if(j.ok){ ok.forEach(it=>rcQuitarFallo(it.col, it.id)); continue; }
+    if(ok.length===1 || /sesi[oó]n|^session$/i.test(j.error||'')){ ok.forEach(it=>rcMarcarFallo(it, j.error)); continue; }
+    for(const it of ok){ const k = await rcApi('bulk', {items:[it]}); if(k.ok) rcQuitarFallo(it.col, it.id); else rcMarcarFallo(it, k.error); }
+  }
+  rcGuardarFallos();
+  if(LV.fail.length) toast(`${LV.fail.length} ${LV.fail.length===1?'cambio no se guardó':'cambios no se guardaron'} en Google Sheets. Se reintenta solo; no cierres la página.`, true);
+}
+async function rcEnviarDel(d){ const j = await rcApi('del', d); if(j.ok){ rcQuitarFallo(d.col, d.id); return; } rcMarcarFallo(d, j.error, 'del'); rcGuardarFallos(); toast('No se borró en Google Sheets: '+j.error+'. Se reintenta solo.', true); }
+async function rcEnviarFoto(f){ const j = await rcApi('foto.put', {id:f.id, data:f.data, col:'rmv'}); if(j.ok){ const n = LV.fotoFail.length; LV.fotoFail = LV.fotoFail.filter(x=>x.id!==f.id); if(n!==LV.fotoFail.length) rcGuardarFotosFall(); syncPill(); return; } if(!LV.fotoFail.some(x=>x.id===f.id)){ LV.fotoFail.push(f); rcGuardarFotosFall(); } syncPill(); toast('No se guardó una foto: '+j.error+'. Se reintenta sola.', true); }
+let RC_REINT = false;
+async function rcReintentar(){
+  if(RC_REINT || !LIVE || (!LV.fail.length && !LV.fotoFail.length)) return; RC_REINT = true;
+  try{ for(const f of LV.fotoFail.slice()) await rcEnviarFoto(f);
+    const L = LV.fail.slice(); const puts = L.filter(x=>x.t!=='del').map(x=>({col:x.col, id:x.id, data:x.data}));
+    if(puts.length) await rcEnviarItems(puts);
+    for(const x of L.filter(x=>x.t==='del')) await rcEnviarDel({col:x.col, id:x.id});
+    puts.forEach(it=>{ if(!LV.fail.some(x=>x.col===it.col && x.id===it.id)){ LV.snap[it.col] = LV.snap[it.col]||{}; LV.snap[it.col][it.id] = JSON.stringify(it.data); } });
+  } finally { RC_REINT = false; syncPill(); }
+}
+setInterval(()=>{ if(document.visibilityState==='visible') rcReintentar(); }, 20000);
+function rcMezclarFallos(D){ // al recargar, lo que no se guardó vuelve a la pantalla
+  LV.fail.forEach(x=>{ D[x.col] = D[x.col]||{}; if(x.t==='del') delete D[x.col][x.id]; else D[x.col][x.id] = x.data; }); return D;
 }
 function encolar(fn){ LV.inflight++; syncPill(); LV.q = LV.q.then(fn).catch(()=>{}).finally(()=>{ LV.inflight--; syncPill(); }); return LV.q; }
 const liveBusy = () => LV.inflight>0 || LV.batch.length>0 || !!LV.dirty;
-function syncPill(){ const el = document.getElementById('rcSync'); if(!el) return; if(LV.dirty){ el.className = 'pill warn'; el.textContent = 'Sin guardar · usa Guardar cambios arriba'; return; } const b = liveBusy(); el.className = 'pill '+(b?'warn':'ok'); el.textContent = b ? 'Guardando…' : 'Guardado ✓'; }
-window.addEventListener('beforeunload', e=>{ if(LIVE && (LV.inflight>0 || LV.batch.length>0)){ enviarLote(); e.preventDefault(); e.returnValue=''; } });
+function syncPill(){ const el = document.getElementById('rcSync'); if(!el) return; const nf = (LV.fail||[]).length + (LV.fotoFail||[]).length; if(nf){ el.className = 'pill bad'; el.textContent = `${nf} sin guardar · reintentando`; el.title = 'Hubo un problema al guardar en Google Sheets. Se reintenta solo cada 20 segundos.'; return; } if(LV.dirty){ el.className = 'pill warn'; el.textContent = 'Sin guardar · usa Guardar cambios arriba'; return; } const b = liveBusy(); el.className = 'pill '+(b?'warn':'ok'); el.textContent = b ? 'Guardando…' : 'Guardado ✓'; }
+window.addEventListener('beforeunload', e=>{ if(LIVE && (LV.inflight>0 || LV.batch.length>0 || (LV.fotoFail||[]).length)){ enviarLote(); e.preventDefault(); e.returnValue=''; } });
 
 /* ---- cargar y refrescar ---- */
 function liveOcupado(){ const a = document.activeElement; return !!document.querySelector('.ov') || !!(a && a.matches && a.matches('input,select,textarea') && a.id!=='rolSel'); }
@@ -2009,7 +2044,8 @@ async function liveCargar(silencioso){
   const j = await rcApi('load', {cols:RCOLS});
   if(!j.ok){ if(!silencioso){ LV.err = j.error || 'No se pudieron cargar los datos.'; render(); } return; }
   if(liveBusy() || (silencioso && liveOcupado())) return;
-  const N = fromRecords(j.data||{}); Object.keys(N).forEach(k=>S[k] = N[k]); LV.snap = snapDe(S); LV.ready = true; LV.err = null; liveOp();
+  LV.fotoFail.forEach(f=>{ if(LV.fotos && !LV.fotos[f.id]) LV.fotos[f.id] = f.data; });
+  const N = fromRecords(rcMezclarFallos(j.data||{})); Object.keys(N).forEach(k=>S[k] = N[k]); LV.snap = snapDe(S); LV.fail.forEach(x=>{ if(LV.snap[x.col]) delete LV.snap[x.col][x.id]; }); if(LV.fail.length || LV.fotoFail.length) setTimeout(rcReintentar, 1200); LV.ready = true; LV.err = null; liveOp();
   if(SES && SES.rol==='ceo' && USERS_PANEL===null){ USERS_PANEL = []; const ju = await rcApi('users.list'); USERS_PANEL = ju.ok ? ju.users : []; }
   if(SES && SES.rol==='ceo'){ const mig = S.operadores.filter(o=>!o.responsable && String(o.usuario||'').trim() && String(o.nombre||'').trim().split(/\s+/).length>=2 && !/^operador\s*\d+$/i.test(o.nombre));
     if(mig.length){ mig.forEach(o=>{ o.responsable = o.nombre; o.nombre = nombreOp(o.usuario); }); LV.ev = 'boton'; liveSave(); } }

@@ -316,6 +316,8 @@ legend{font:600 15px var(--display);margin-bottom:12px;padding:0;color:var(--acc
 .scan:focus-within{border-color:var(--gold);box-shadow:0 0 0 3px var(--glow)}
 .scan .muted{font-size:12.5px;white-space:nowrap}
 #pendFloat{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;border:1px solid var(--gold);border-radius:14px;background:var(--surface);box-shadow:0 12px 34px rgba(0,0,0,.35);animation:pfIn .2s ease}#pendFloat span{display:flex;flex-direction:column;margin-right:6px}#pendFloat b{font-size:14px}#pendFloat small{font-size:12px;color:var(--muted)}@keyframes pfIn{from{transform:translateY(12px);opacity:0}}body:has(#pendFloat) .toast{bottom:96px!important}@media (max-width:640px){#pendFloat{left:12px;right:12px;bottom:12px;flex-wrap:wrap}}
+#failBar{position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:65;display:flex;align-items:center;gap:10px;padding:10px 12px 10px 16px;border:1px solid var(--bad,#e5534b);border-radius:14px;background:color-mix(in srgb,var(--bad,#e5534b) 14%,var(--surface));box-shadow:0 12px 34px rgba(0,0,0,.35);max-width:calc(100vw - 24px)}#failBar span{display:flex;flex-direction:column;margin-right:6px}#failBar b{font-size:14px;color:var(--bad,#e5534b)}#failBar small{font-size:12px;color:var(--muted)}
+button.sync{background:none;border:0;cursor:pointer;font:inherit;font-size:12.5px}button.sync:hover{text-decoration:underline}.sync.err{color:var(--bad,#e5534b)!important}
 .pcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
 .pcard[data-drop]{transition:border-color .12s, background .12s, box-shadow .12s}
 body.dnd-on .pcard[data-drop]{border-style:dashed}
@@ -2272,7 +2274,7 @@ async function api(action, payload){
   if(j && !j.ok && j.error==='session' && action!=='me'){ toast('Tu sesión terminó. Vuelve a iniciar sesión.', true); doLogout(true); }
   return j || {ok:false, error:'Respuesta vacía de Google Sheets.'};
 }
-const busy = () => BATCH.length>0 || inflight>0 || PEND.length>0 || rcPend()>0;
+const busy = () => BATCH.length>0 || inflight>0 || PEND.length>0 || rcPend()>0 || (typeof FALLIDOS!=='undefined' && FALLIDOS.length>0);
 /* ---- cambios del administrador: se guardan solo cuando confirma ---- */
 let PEND = [];
 const COL_L = {emp:'Personal', mul:'Multas y descuentos', rol:'Roles de pago', cua:'Cuadres de caja', fin:'Finanzas', age:'Agencias', com:'Comisiones', inv:'Inventario', mag:'Multiagencia', per:'Permisos', rep:'Reportes', cfg:'Configuración de la empresa'};
@@ -2314,7 +2316,7 @@ async function guardarPendientes(){
   const ops = PEND; PEND = [];
   ops.filter(x=>x.t==='put').forEach(x=>{ BATCH = BATCH.filter(y=>!(y.col===x.col && y.id===x.id)); BATCH.push({col:x.col, id:x.id, data:x.data}); });
   flushBatch();
-  ops.filter(x=>x.t==='del').forEach(x=>enqueue(async ()=>{ const j = await api('del', {col:x.col, id:x.id}); if(!j.ok) toast('No se borró en Google Sheets: '+j.error, true); }));
+  ops.filter(x=>x.t==='del').forEach(x=>enqueue(()=>enviarBorrado(x.col, x.id)));
   const w = rcWin(); if(w) await w.rcGuardar();
   updPend(); toast('Cambios guardados.'); return true;
 }
@@ -2325,6 +2327,7 @@ async function descartarPendientes(){
 function updSync(){
   const el = $('#sync'); if(!el) return;
   el.className = 'sync ' + (busy()?'on':'');
+  if(typeof FALLIDOS!=='undefined' && FALLIDOS.length){ el.className = 'sync err'; el.textContent = `${FALLIDOS.length} sin guardar · reintentando`; return; }
   if(PEND.length || rcPend()){ el.className = 'sync pend'; el.textContent = 'Cambios sin guardar'; return; }
   el.textContent = busy() ? `Guardando ${BATCH.length+inflight>1?(BATCH.length+inflight)+' cambios':'cambio'}…` : 'Guardado en Google Sheets';
 }
@@ -2336,12 +2339,12 @@ function sheetPut(col, id, data){
 }
 function flushBatch(){
   const items = BATCH; BATCH = []; if(!items.length) return;
-  enqueue(async ()=>{ for(let i=0;i<items.length;i+=80){ const j = await api('bulk', {items:items.slice(i,i+80)}); if(!j.ok){ toast('No se guardó en Google Sheets: '+j.error, true); break; } } });
+  enqueue(()=>enviarItems(items));
 }
 function sheetDel(col, id){
   if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'del', col, id}); PEND_TS = Date.now(); updPend(); return; }
-  BATCH = BATCH.filter(x=>!(x.col===col && x.id===id));
-  enqueue(async ()=>{ const j = await api('del', {col, id}); if(!j.ok) toast('No se borró en Google Sheets: '+j.error, true); });
+  BATCH = BATCH.filter(x=>!(x.col===col && x.id===id)); quitarFallido(col, id);
+  enqueue(()=>enviarBorrado(col, id));
 }
 window.addEventListener('beforeunload', e=>{ if(mode==='sheet' && pendTotal()){ e.preventDefault(); e.returnValue=''; return; } if(mode==='sheet' && busy()){ flushBatch(); e.preventDefault(); e.returnValue=''; } });
 
@@ -2353,12 +2356,13 @@ function applyData(d){
   KEYS.forEach(k=>{ S[k] = (d && d[k]) || {}; });
   S.cfg = {...clone(DEF_CFG), ...((d && d.cfg && d.cfg.empresa) || {})};
 }
+const busySinFallos = () => BATCH.length>0 || inflight>0 || PEND.length>0 || rcPend()>0 || (typeof REINT!=='undefined' && REINT);
 async function reload(silent){
-  if(busy()) return;
+  if(busySinFallos()) return;
   const j = await api('load');
   if(!j.ok){ if(!silent) toast(j.error||'No se pudieron cargar los datos.', true); return; }
-  if(busy()) return;
-  applyData(j.data); UI.ready = true; saveCache(j.data);
+  if(busySinFallos()) return;
+  applyData(j.data); UI.ready = true; saveCache(j.data); reaplicarFallidos();
   if(!canView(UI.view)) UI.view = firstView();
   render(); setTimeout(syncAgenciasRc, 1500);
 }
@@ -2405,7 +2409,8 @@ async function afterLogin(j){
   document.body.classList.remove('locked');
   UI.view = firstView();
   const c = readCache();
-  if(c && c.data){ applyData(c.data); UI.ready = true; render(); reload(true); }
+  try{ FALLIDOS = JSON.parse(localStorage.getItem(FKEY_ERR())||'[]'); }catch(e){ FALLIDOS = []; }
+  if(c && c.data){ applyData(c.data); UI.ready = true; reaplicarFallidos(); render(); reload(true); }
   else { $('#main').innerHTML = `<div class="empty"><h2>Cargando datos</h2><p>Leyendo la información desde Google Sheets. La primera vez del día puede tardar unos segundos.</p></div>`; await reload(); }
   startRefresh();
 }
@@ -2430,7 +2435,7 @@ async function submitLogin(form, setup){
 function userBar(){
   if(mode!=='sheet' || !SES) return '';
   return `<div class="userbar"><div class="ub-who"><b>${esc(SES.nombre)}</b><span class="muted">${SES.rol==='gerente'?'Administrador':'Acceso: '+esc((SES.areas||[]).map(a=>AREA_L[a]).join(', '))}</span></div>
-    <div class="acts"><span id="pendBox" class="pendbox"></span><span id="sync" class="sync">Guardado en Google Sheets</span><button class="btn sm quiet" data-act="sync-now">Actualizar</button>${SES.rol==='gerente'?'<button class="btn sm quiet" data-act="my-pass">Contraseña</button>':''}<button class="btn sm" data-act="logout">Cerrar sesión</button></div></div>`;
+    <div class="acts"><span id="pendBox" class="pendbox"></span><button type="button" id="sync" class="sync" data-act="sync-check" title="Revisar que todo esté guardado en Google Sheets">Guardado en Google Sheets</button><button class="btn sm quiet" data-act="sync-now">Actualizar</button>${SES.rol==='gerente'?'<button class="btn sm quiet" data-act="my-pass">Contraseña</button>':''}<button class="btn sm" data-act="logout">Cerrar sesión</button></div></div>`;
 }
 
 /* ---------- usuarios (gerente) ---------- */
@@ -4115,6 +4120,92 @@ Object.assign(ACT, {
   'inv-dnd-undo':async ()=>{ if(!(await ask('Descartar cambios', 'Los bienes vuelven a quien los tenía.', 'Descartar', true))) return; UI.invMov = []; render(); }
 });
 window.addEventListener('beforeunload', e=>{ if((UI.invMov||[]).length){ e.preventDefault(); e.returnValue=''; } });
+
+/* ================= v23: guardado a prueba de fallos ================= */
+/* Lo que no llega a Google Sheets no se pierde: queda en una lista (también en este navegador),
+   se muestra en rojo y se reintenta solo cada 30 segundos hasta que entra. */
+const FKEY_ERR = () => 'benderam-fallidos-' + (SES && SES.usuario || 'anon');
+let FALLIDOS = [];
+try{ FALLIDOS = JSON.parse(localStorage.getItem('benderam-fallidos-' + (JSON.parse(localStorage.getItem(SKEY)||'{}').usuario||'anon')) || '[]'); }catch(e){ FALLIDOS = []; }
+const MAX_REG = 48000;
+function guardarFallidos(){ try{ localStorage.setItem(FKEY_ERR(), JSON.stringify(FALLIDOS)); }catch(e){} pintarFallidos(); updSync(); }
+function quitarFallido(col, id){ const n = FALLIDOS.length; FALLIDOS = FALLIDOS.filter(x=>!(x.col===col && x.id===id)); if(n!==FALLIDOS.length) guardarFallidos(); }
+function marcarFallido(it, error, t){ FALLIDOS = FALLIDOS.filter(x=>!(x.col===it.col && x.id===it.id)); FALLIDOS.push({t:t||'put', col:it.col, id:it.id, data:it.data, error:String(error||'Error desconocido'), at:Date.now()}); }
+const esSesion = e => /^session$|sesi[oó]n/i.test(String(e||''));
+async function enviarItems(items){
+  // 1) registros demasiado grandes: no se mandan, se avisa cuál es
+  const ok = [];
+  items.forEach(it=>{ const n = JSON.stringify(it.data||{}).length; if(n > MAX_REG) marcarFallido(it, `Registro demasiado grande (${Math.round(n/1000)} mil caracteres; Google acepta hasta 49 mil). Hay que reducir su contenido.`); else ok.push(it); });
+  for(let i=0;i<ok.length;i+=80){ const part = ok.slice(i,i+80);
+    const j = await api('bulk', {items:part});
+    if(j.ok){ part.forEach(it=>quitarFallido(it.col, it.id)); continue; }
+    if(esSesion(j.error) || part.length===1){ part.forEach(it=>marcarFallido(it, j.error)); continue; }
+    // 2) si falla un lote, se prueba uno por uno para que los buenos sí entren
+    for(const it of part){ const k = await api('bulk', {items:[it]}); if(k.ok) quitarFallido(it.col, it.id); else marcarFallido(it, k.error); }
+  }
+  guardarFallidos();
+  if(FALLIDOS.length) toast(`${FALLIDOS.length} ${FALLIDOS.length===1?'cambio no se guardó':'cambios no se guardaron'} en Google Sheets. Se reintentará solo; mira el aviso rojo.`, true);
+}
+async function enviarBorrado(col, id){
+  const j = await api('del', {col, id});
+  if(j.ok){ quitarFallido(col, id); return; }
+  marcarFallido({col, id}, j.error, 'del'); guardarFallidos(); toast('No se borró en Google Sheets: '+j.error+'. Se reintentará solo.', true);
+}
+let REINT = false;
+async function reintentarFallidos(manual){
+  if(REINT || !FALLIDOS.length || mode!=='sheet' || !SES) return; REINT = true;
+  try{ const L = FALLIDOS.slice(); await enviarItems(L.filter(x=>x.t!=='del').map(x=>({col:x.col, id:x.id, data:x.data})));
+    for(const x of L.filter(x=>x.t==='del')) await enviarBorrado(x.col, x.id);
+    if(manual) toast(FALLIDOS.length ? `Todavía ${FALLIDOS.length} sin guardar. Revisa el detalle.` : 'Listo: todo quedó guardado en Google Sheets.', !!FALLIDOS.length);
+  } finally { REINT = false; pintarFallidos(); updSync(); }
+}
+function reaplicarFallidos(){ // tras recargar, lo que no se guardó se vuelve a poner en pantalla para no perderlo
+  FALLIDOS.forEach(x=>{ if(x.col==='cfg'){ if(x.t!=='del') S.cfg = {...S.cfg, ...(x.data||{})}; return; } if(!S[x.col]) return; if(x.t==='del') delete S[x.col][x.id]; else S[x.col][x.id] = x.data; });
+  pintarFallidos(); updSync();
+  if(FALLIDOS.length) setTimeout(()=>reintentarFallidos(false), 1500);
+}
+setInterval(()=>{ if(FALLIDOS.length && document.visibilityState==='visible') reintentarFallidos(false); }, 30000);
+function pintarFallidos(){
+  let el = document.getElementById('failBar'); const n = FALLIDOS.length;
+  if(!n || !SES){ if(el) el.remove(); return; }
+  if(!el){ el = document.createElement('div'); el.id = 'failBar'; el.setAttribute('role','alert'); document.body.appendChild(el); }
+  el.innerHTML = `<span><b>${n} ${n===1?'cambio no se guardó':'cambios no se guardaron'} en Google Sheets</b><small>Se reintenta solo cada 30 segundos. No cierres sesión hasta que desaparezca este aviso.</small></span><button class="btn sm quiet" data-act="fall-ver">Ver detalle</button><button class="btn sm" data-act="fall-reint">Reintentar ahora</button>`;
+}
+const NOMBRE_COL = k => (typeof COL_L!=='undefined' && COL_L[k]) || k;
+function etiquetaReg(x){ const d = x.data||{}; return d.nombre || d.codigo || d.titulo || d.motivo || d.fecha || x.id; }
+Object.assign(ACT, {
+  'fall-reint':()=>reintentarFallidos(true),
+  'fall-ver':()=>{ openLayer(`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="fvT" style="max-width:620px"><h2 id="fvT">Cambios que no se guardaron</h2><p class="muted" style="margin:0 0 10px">Siguen en tu pantalla y se reintentan solos. Si el error no cambia, mándale una captura a soporte.</p>
+    <ul class="pend-l">${FALLIDOS.map(x=>`<li style="flex-direction:column;align-items:flex-start;gap:2px"><b>${esc(NOMBRE_COL(x.col))} · ${esc(etiquetaReg(x))}${x.t==='del'?' (eliminar)':''}</b><span class="muted" style="font-size:12.5px">${esc(x.error)}</span></li>`).join('')}</ul>
+    <div class="acts" style="justify-content:flex-end;margin-top:14px"><button class="btn quiet bad" data-act="fall-olvidar">Descartar estos cambios</button><button class="btn" data-act="close">Cerrar</button><button class="btn gold" data-act="fall-reint">Reintentar ahora</button></div></div>`, true); },
+  'fall-olvidar':async ()=>{ if(!(await ask('Descartar cambios no guardados', 'Se perderán y se volverá a lo que está en Google Sheets.', 'Descartar', true))) return; FALLIDOS = []; guardarFallidos(); closeLayer(); await reload(false); },
+  'sync-check':()=>verificarSync()
+});
+/* revisión completa: compara lo que ves con lo que está en Google Sheets */
+function canon(v){ if(Array.isArray(v)) return '['+v.map(canon).join(',')+']'; if(v && typeof v==='object') return '{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}'; return JSON.stringify(v===undefined?null:v); }
+async function verificarSync(){
+  if(mode!=='sheet'){ toast('Este panel no está conectado a Google Sheets.', true); return; }
+  if(busy() && !FALLIDOS.length){ toast('Espera a que terminen de guardarse los cambios y vuelve a revisar.', true); return; }
+  toast('Revisando con Google Sheets…');
+  const j = await api('load'); if(!j.ok){ toast('No se pudo leer Google Sheets: '+j.error, true); return; }
+  const D = j.data||{}, dif = [], cols = KEYS.filter(k=>canWriteCol(k)); let n = 0;
+  cols.forEach(k=>{ const loc = S[k]||{}, srv = D[k]||{};
+    Object.keys(loc).forEach(id=>{ n++; if(FALLIDOS.some(x=>x.col===k && x.id===id)) return; if(!(id in srv)) dif.push({k, id, t:'falta', d:loc[id]}); else if(canon(loc[id])!==canon(srv[id])) dif.push({k, id, t:'distinto', d:loc[id]}); });
+    Object.keys(srv).forEach(id=>{ if(!(id in loc)) dif.push({k, id, t:'nuevo', d:srv[id]}); }); });
+  const pendientes = PEND.length, fall = FALLIDOS.length;
+  const ok = !dif.filter(x=>x.t!=='nuevo').length && !fall;
+  openLayer(`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="vsT" style="max-width:640px"><h2 id="vsT">${ok?'✓ Todo está sincronizado':'Revisión de sincronización'}</h2>
+    <p class="muted" style="margin:0 0 10px">Se compararon <b>${n}</b> registros de ${cols.map(NOMBRE_COL).join(', ')} con Google Sheets.</p>
+    ${pendientes?`<div class="calcbox" style="margin-bottom:8px">Tienes <b>${pendientes}</b> ${pendientes===1?'cambio':'cambios'} que todavía no pulsaste <b>Guardar cambios</b>.</div>`:''}
+    ${fall?`<div class="calcbox" style="margin-bottom:8px;border-color:var(--bad)"><b>${fall}</b> ${fall===1?'cambio no se pudo guardar':'cambios no se pudieron guardar'} y se están reintentando.</div>`:''}
+    ${dif.length?`<ul class="pend-l">${dif.slice(0,60).map(x=>`<li><b>${esc(NOMBRE_COL(x.k))} · ${esc(etiquetaReg({id:x.id,data:x.d}))}</b><span>${x.t==='falta'?'No está en Google Sheets':x.t==='distinto'?'Distinto a Google Sheets':'Nuevo en Google Sheets (lo agregó otra persona)'}</span></li>`).join('')}</ul>${dif.length>60?`<p class="muted">…y ${dif.length-60} más.</p>`:''}`:'<p>No hay diferencias. Lo que ves en el panel es exactamente lo que está guardado.</p>'}
+    <div class="acts" style="justify-content:flex-end;margin-top:14px">${dif.some(x=>x.t!=='nuevo')?`<button class="btn" data-act="sync-usar-google">Usar lo de Google Sheets</button><button class="btn gold" data-act="sync-reenviar">Volver a guardar lo mío</button>`:dif.length?`<button class="btn gold" data-act="sync-usar-google">Traer lo nuevo</button>`:''}<button class="btn" data-act="close">Cerrar</button></div></div>`, true);
+  UI._dif = dif;
+}
+Object.assign(ACT, {
+  'sync-reenviar':async ()=>{ const L = (UI._dif||[]).filter(x=>x.t!=='nuevo'); closeLayer(); if(!L.length) return; const items = L.map(x=>({col:x.k, id:x.id, data:x.d})); await new Promise(r=>enqueue(async()=>{ await enviarItems(items); r(); })); toast(FALLIDOS.length?'Algunos cambios no entraron; mira el aviso rojo.':`Listo: ${items.length} ${items.length===1?'registro guardado':'registros guardados'} otra vez.`, !!FALLIDOS.length); },
+  'sync-usar-google':async ()=>{ closeLayer(); await reload(false); toast('Panel actualizado con lo que está en Google Sheets.'); }
+});
 
 /* ================= inicio ================= */
 async function boot(){
