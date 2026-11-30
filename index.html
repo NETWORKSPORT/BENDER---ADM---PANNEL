@@ -2267,10 +2267,13 @@ const canView = v => v==='notificaciones' ? RC_AREAS.some(can) : v==='operadores
 const firstView = () => ['resumen','operadores','extracciones','caja','finanzas','agencias','inventario','empresa','reportes'].find(canView) || 'resumen';
 
 async function api(action, payload){
-  let res;
-  try{ res = await fetch(SHEETS_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify({action, token:SES&&SES.token, ...(payload||{})})}); }
-  catch(e){ return {ok:false, error:'Sin conexión con Google Sheets. Revisa tu internet e inténtalo de nuevo.'}; }
-  let j; try{ j = await res.json(); }catch(e){ return {ok:false, error:'Google Sheets respondió algo inesperado. Revisa que la URL termine en /exec y que el acceso sea "Cualquier persona".'}; }
+  // Google a veces deja una petición colgada para siempre: se corta a tiempo para que no bloquee los demás guardados
+  const ctl = new AbortController(), lim = action==='load' ? 90000 : 35000, tm = setTimeout(()=>ctl.abort(), lim);
+  let res, j;
+  try{ res = await fetch(SHEETS_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify({action, token:SES&&SES.token, ...(payload||{})}), signal:ctl.signal, cache:'no-store'});
+    try{ j = await res.json(); }catch(e){ clearTimeout(tm); return ctl.signal.aborted ? {ok:false, timeout:true, error:'Google Sheets tardó demasiado en responder.'} : {ok:false, error:'Google Sheets respondió algo inesperado. Revisa que la URL termine en /exec y que el acceso sea "Cualquier persona".'}; } }
+  catch(e){ clearTimeout(tm); return ctl.signal.aborted ? {ok:false, timeout:true, error:'Google Sheets tardó demasiado en responder.'} : {ok:false, error:'Sin conexión con Google Sheets. Revisa tu internet e inténtalo de nuevo.'}; }
+  clearTimeout(tm);
   if(j && !j.ok && j.error==='session' && action!=='me'){ toast('Tu sesión terminó. Vuelve a iniciar sesión.', true); doLogout(true); }
   return j || {ok:false, error:'Respuesta vacía de Google Sheets.'};
 }
@@ -2331,10 +2334,11 @@ function updSync(){
   if(PEND.length || rcPend()){ el.className = 'sync pend'; el.textContent = 'Cambios sin guardar'; return; }
   el.textContent = busy() ? `Guardando ${BATCH.length+inflight>1?(BATCH.length+inflight)+' cambios':'cambio'}…` : 'Guardado en Google Sheets';
 }
-function enqueue(fn){ inflight++; updSync(); QUEUE = QUEUE.then(fn).catch(()=>{}).finally(()=>{ inflight--; updSync(); }); return QUEUE; }
+let WSEQ = 0;
+function enqueue(fn){ inflight++; WSEQ++; updSync(); QUEUE = QUEUE.then(fn).catch(()=>{}).finally(()=>{ inflight--; WSEQ++; updSync(); }); return QUEUE; }
 function sheetPut(col, id, data){
   if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'put', col, id, data:clone(data)}); PEND_TS = Date.now(); updPend(); return; }
-  BATCH = BATCH.filter(x=>!(x.col===col && x.id===id)); BATCH.push({col, id, data}); updSync();
+  BATCH = BATCH.filter(x=>!(x.col===col && x.id===id)); BATCH.push({col, id, data}); WSEQ++; updSync();
   clearTimeout(btimer); btimer = setTimeout(flushBatch, 350);
 }
 function flushBatch(){
@@ -2359,9 +2363,11 @@ function applyData(d){
 const busySinFallos = () => BATCH.length>0 || inflight>0 || PEND.length>0 || rcPend()>0 || (typeof REINT!=='undefined' && REINT);
 async function reload(silent){
   if(busySinFallos()) return;
+  const seq = WSEQ;
   const j = await api('load');
   if(!j.ok){ if(!silent) toast(j.error||'No se pudieron cargar los datos.', true); return; }
-  if(busySinFallos()) return;
+  // si alguien guardó mientras se leía, esta lectura ya está vieja: no se usa (evita que lo recién guardado "desaparezca")
+  if(busySinFallos() || seq!==WSEQ){ setTimeout(()=>reload(true), 4000); return; }
   applyData(j.data); UI.ready = true; saveCache(j.data); reaplicarFallidos();
   if(!canView(UI.view)) UI.view = firstView();
   render(); setTimeout(syncAgenciasRc, 1500);
