@@ -1654,8 +1654,8 @@ function docHTML(r, ed){
     <section class="doc-sec"><h4>DATOS DEL TRABAJADOR</h4><table class="kv kv4">
       <tr><td class="k">Nombre completo:</td><td><b>${esc(r.e.nombre)}</b></td><td class="k">Cédula:</td><td>${esc(r.e.cedula)}</td></tr>
       <tr><td class="k">Código de empleado:</td><td>${esc(r.e.codigo)}</td><td class="k">Cargo:</td><td>${tx('e.cargo',r.e.cargo,'Cargo')}</td></tr>
-      <tr><td class="k">Departamento / área:</td><td>${esc(deptName(r.e.dept))}</td><td class="k">Fecha de ingreso:</td><td>${dt('e.fechaIngreso',r.e.fechaIngreso)}</td></tr>
-      <tr><td class="k">Tipo de contrato:</td><td>${tx('e.contrato',r.e.contrato,'Tipo de contrato')}</td><td class="k">Período de pago:</td><td><span data-o2="periodo">${fd(r.desde)} al ${fd(r.hasta)}</span></td></tr>
+      <tr><td class="k">Departamento / área:</td><td>${esc(deptName(r.e.dept))}</td><td class="k">Tipo de contrato:</td><td>${tx('e.contrato',r.e.contrato,'Tipo de contrato')}</td></tr>
+      <tr><td class="k">Período de pago:</td><td colspan="3"><span data-o2="periodo">${fd(r.desde)} al ${fd(r.hasta)}</span></td></tr>
     </table></section>
     <div class="doc-2e">
       <section class="doc-sec"><h4>INGRESOS / HABERES</h4><table class="ln"><thead><tr><th>Concepto</th><th class="q">Cantidad</th><th class="n">Valor</th></tr></thead><tbody>
@@ -1738,7 +1738,7 @@ async function pdfRol(r){
   const emp = [c.direccion, c.ciudad, c.telefono&&'Tel. '+c.telefono, c.correo].filter(Boolean).join('  ·  ');
   if(emp){ txt(D, emp, D.M, D.y+4, {size:8, color:P.muted}); D.y += 10; }
   section(D, 'Datos del trabajador');
-  kvGrid(D, [['Nombre completo',r.e.nombre],['Cédula',r.e.cedula],['Código',r.e.codigo||'-'],['Cargo',r.e.cargo||'-'],['Departamento',deptName(r.e.dept)],['Tipo de contrato',r.e.contrato||'-'],['Fecha de ingreso',fd(r.e.fechaIngreso)],['Período',`${fd(r.desde)} al ${fd(r.hasta)}`],['Fecha de pago',fd(r.pago)]], 3);
+  kvGrid(D, [['Nombre completo',r.e.nombre],['Cédula',r.e.cedula],['Código',r.e.codigo||'-'],['Cargo',r.e.cargo||'-'],['Departamento',deptName(r.e.dept)],['Tipo de contrato',r.e.contrato||'-'],['Período',`${fd(r.desde)} al ${fd(r.hasta)}`],['Fecha de pago',fd(r.pago)]], 3);
   section(D, 'Detalle de la remuneración');
   const ingRows=[['Sueldo / salario', i.dias?`${i.dias} días`:'', i.sueldo],['Horas suplementarias (50%)', i.hsupH?`${i.hsupH} h`:'', k.hsup],['Horas extraordinarias (100%)', i.hextH?`${i.hextH} h`:'', k.hext],['Comisiones','',i.comisiones],['Bonificaciones','',i.bonificaciones],[L.oi,'',i.otrosIngresos],[L.o,'',i.otros]];
   const desRows=[['Otros anticipos','',d.anticipos],['Otros préstamos','',d.prestamos],['Descuentos autorizados','',d.autorizados],[`Multas, permisos y daños (${(r.multas||[]).length})`,'',k.multas],[`Anticipos y deudas registrados (${(r.deudas||[]).length})`,'',k.deu],[L.od,'',d.otrosDesc],[L.o2,'',d.otros]];
