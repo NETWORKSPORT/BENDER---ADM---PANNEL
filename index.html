@@ -1315,7 +1315,7 @@ function empForm(id){
         ${sel('tipoCuenta','Tipo de cuenta',opts(['Ahorros','Corriente'],e.tipoCuenta||'Ahorros'))}
         ${inp('cuenta','Número de cuenta','text','inputmode="numeric"')}
       </div></fieldset>
-      ${id?(()=>{ const its=invOf(id); return `<fieldset><legend>Bienes a su cargo (${its.length})</legend>${its.length?`<div class="oblig">${its.map(i=>`<div style="grid-template-columns:auto 1fr"><span class="tag num">${esc(i.codigo)}</span><span style="font-size:14px">${esc(i.nombre)}</span></div>`).join('')}</div>`:'<p class="muted" style="margin:0;font-size:14px">No tiene bienes asignados.</p>'}<div class="acts" style="margin-top:10px"><button type="button" class="btn sm" data-act="new-inv" data-emp="${id}">Asignar bien</button>${its.length?`<button type="button" class="btn sm" data-act="acta-pdf" data-id="${id}">Descargar bienes en PDF</button><button type="button" class="btn sm quiet" data-act="acta" data-id="${id}">Ver acta</button>`:''}</div></fieldset>`; })():''}
+      ${id?(()=>{ const its=invOf(id); return `<fieldset><legend>Bienes a su cargo (${its.length})</legend>${its.length?`<div class="oblig">${its.map(i=>`<div style="grid-template-columns:auto 1fr"><span class="tag num">${esc(i.codigo)}</span><span style="font-size:14px">${esc(i.nombre)}</span></div>`).join('')}</div>`:'<p class="muted" style="margin:0;font-size:14px">No tiene bienes asignados.</p>'}<div class="acts" style="margin-top:10px"><button type="button" class="btn sm" data-act="new-inv" data-emp="${id}">Asignar bien</button>${its.length?`<button type="button" class="btn sm" data-act="bienes-pdf" data-id="${id}">Descargar bienes en PDF</button><button type="button" class="btn sm quiet" data-act="acta" data-id="${id}">Ver acta</button>`:''}</div></fieldset>`; })():''}
       ${id&&can('personal')?actaBox(id):''}
       ${id?`<fieldset><legend>Estado</legend><label class="check"><input type="checkbox" name="activo" ${e.activo!==false?'checked':''}> Colaborador activo. Si lo desactivas, deja de aparecer en los roles nuevos.</label></fieldset>`:''}
     </div>
@@ -1987,6 +1987,18 @@ function nextInvCode(){ const used=new Set(Object.values(S.inv).map(i=>i.codigo)
 const respsOf = i => !i || i.uso==='bodega' ? [] : (Array.isArray(i.responsables) && i.responsables.length ? i.responsables.slice() : (i.responsable ? [i.responsable] : []));
 const respNames = i => respsOf(i).map(x=>S.emp[x]?.nombre).filter(Boolean).join(', ');
 const invOf = empId => Object.values(S.inv).filter(i=>respsOf(i).includes(empId) && i.estado!=='baja').sort((a,b)=>a.codigo.localeCompare(b.codigo));
+/* actas: un bien de una sola persona va en su acta individual; uno compartido va en el acta de su equipo */
+const respsVivos = i => respsOf(i).filter(x=>S.emp[x]);
+const invSolo = empId => invOf(empId).filter(i=>respsVivos(i).length<2);
+function equiposInv(empId){
+  const m = {};
+  Object.values(S.inv).forEach(i=>{ if(i.estado==='baja') return; const r = respsVivos(i); if(r.length<2) return;
+    const ids = r.slice().sort((a,b)=>S.emp[a].nombre.localeCompare(S.emp[b].nombre)); const k = ids.slice().sort().join('+');
+    (m[k] = m[k] || {key:k, ids, items:[]}).items.push(i); });
+  return Object.values(m).filter(g=>!empId || g.ids.includes(empId)).map(g=>({...g, items:g.items.sort((a,b)=>a.codigo.localeCompare(b.codigo))}))
+    .sort((a,b)=>S.emp[a.ids[0]].nombre.localeCompare(S.emp[b.ids[0]].nombre) || a.key.localeCompare(b.key));
+}
+const equipoNombre = g => g.ids.map(x=>shortName(S.emp[x].nombre)).join(', ');
 const isBod = i => i && i.uso==='bodega';
 const histName = x => x==='bodega' ? 'Bodega (sin uso)' : x ? String(x).split(',').map(y=>S.emp[y]?.nombre||'Colaborador eliminado').join(', ') : 'Sin asignar';
 const invPill = i => { const e=EST_INV[i.estado]||{label:i.estado,cls:''}; return `<span class="pill ${e.cls}">${esc(e.label)}</span>`; };
@@ -2037,7 +2049,7 @@ function bienesPorPersona(){
     <div class="pc-h"><div><h3>${esc(title)}</h3><small class="muted">${sub}</small></div><b class="num">${items.length}</b></div>
     ${warn?`<div class="calcbox" style="margin-bottom:8px">${warn}</div>`:''}
     ${items.length?`<ul>${items.map(i=>`<li><button class="lrow" data-act="edit-inv" data-id="${i.id}">${i.mini?`<img class="ithumb sm" src="${esc(i.mini)}" alt="" loading="lazy">`:''}<span class="tag num">${esc(i.codigo)}</span><span>${esc(i.nombre)}</span>${i.estado==='danado'?invPill(i):''}</button></li>`).join('')}</ul>`:'<p class="muted" style="margin:6px 0 10px;font-size:14px">Sin bienes a su cargo.</p>'}
-    <div class="acts">${items.length?`<button class="btn sm" data-act="inv-move-many" data-ids="${items.map(i=>i.id).join(',')}" data-from="${empId||(title==='Bodega'?'bodega':'')}">${title==='Bodega'?'Sacar de bodega':'Mover bienes'}</button>`:''}${empId?`<button class="btn sm quiet" data-act="new-inv" data-emp="${empId}">Asignar bien</button>${items.length?`<button class="btn sm quiet" data-act="acta" data-id="${empId}">Ver acta</button><button class="btn sm gold" data-act="acta-pdf" data-id="${empId}">Descargar PDF</button>`:''}`:''}</div></div>`;
+    <div class="acts">${items.length?`<button class="btn sm" data-act="inv-move-many" data-ids="${items.map(i=>i.id).join(',')}" data-from="${empId||(title==='Bodega'?'bodega':'')}">${title==='Bodega'?'Sacar de bodega':'Mover bienes'}</button>`:''}${empId?`<button class="btn sm quiet" data-act="new-inv" data-emp="${empId}">Asignar bien</button>${items.length?`<button class="btn sm quiet" data-act="acta" data-id="${empId}">Ver acta</button><button class="btn sm gold" data-act="bienes-pdf" data-id="${empId}">Descargar PDF</button>`:''}`:''}</div></div>`;
   return `<div class="pcards">${emps.map(({e,items})=>card(e.nombre, `${esc(e.cargo||'Sin cargo')}, ${esc(deptName(e.dept))}${items.length?` · ${money(sum(items.map(i=>i.valor)))}`:''}`, items, e.id, e.activo===false&&items.length?'Colaborador inactivo con bienes a su cargo. Reasígnalos o regístralos como devueltos.':'')).join('')}
     ${libres.length?card('Sin responsable', 'Bienes sin asignar', libres, null):''}
     ${enBod.length?card('Bodega', 'Guardados, sin uso', enBod, null):''}</div>`;
@@ -2046,27 +2058,36 @@ VIEWS.bienes = function(){
   return `<header class="vh"><div><h1>Bienes a cargo</h1><p class="sub">Lo que cada colaborador tiene bajo su responsabilidad. Descarga en PDF el reporte de cada persona para imprimirlo y firmarlo.</p></div><div class="acts"><button class="btn" data-act="nav" data-v="inventario">Ir a inventario</button><button class="btn" data-act="acta-pdf-todos">PDF de todo el personal</button><button class="btn gold" data-act="new-inv">Registrar bien</button></div></header>`
     + (Object.keys(S.emp).length ? bienesPorPersona() : emptyBlock('Primero registra a tu equipo', 'Cuando haya colaboradores podrás asignarles bienes.', ''));
 };
-function actaHTML(empId){
-  const e=S.emp[empId], c=S.cfg, items=invOf(empId);
-  return `<article class="doc">
+function actaDocHTML(people, items, equipo){
+  const c=S.cfg, pl = people.length>1;
+  return `<article class="doc" style="margin-bottom:18px">
   <header class="doc-head"><img src="${LOGO}" alt="BENDERAM"><div class="doc-co"><b>${esc(c.razon||'BENDERAM S.A.S.')}</b><span>Red de agentes</span><span>${esc(c.web)}</span></div>
-    <div class="doc-title"><b>ACTA DE ENTREGA</b><span>Bienes bajo responsabilidad</span><div class="doc-no">${esc(fd(todayS()))}</div></div></header>
+    <div class="doc-title"><b>ACTA DE ENTREGA</b><span>${equipo?'Bienes compartidos · equipo':'Bienes bajo responsabilidad'}</span><div class="doc-no">${esc(fd(todayS()))}</div></div></header>
   <div class="doc-body">
-    <section class="doc-sec"><h4>DATOS DEL RESPONSABLE</h4><table class="kv kv4">
-      <tr><td class="k">Nombre completo:</td><td><b>${esc(e.nombre)}</b></td><td class="k">Cédula:</td><td>${esc(e.cedula)}</td></tr>
-      <tr><td class="k">Cargo:</td><td>${esc(e.cargo)}</td><td class="k">Departamento:</td><td>${esc(deptName(e.dept))}</td></tr></table></section>
+    ${pl ? `<section class="doc-sec"><h4>RESPONSABLES DEL EQUIPO (${people.length})</h4><table class="ln"><thead><tr><th>Nombre completo</th><th>Cédula</th><th>Cargo</th><th>Departamento</th></tr></thead><tbody>
+      ${people.map(e=>`<tr><td><b>${esc(e.nombre)}</b></td><td>${esc(e.cedula)}</td><td>${esc(e.cargo||'')}</td><td>${esc(deptName(e.dept))}</td></tr>`).join('')}</tbody></table></section>`
+    : `<section class="doc-sec"><h4>DATOS DEL RESPONSABLE</h4><table class="kv kv4">
+      <tr><td class="k">Nombre completo:</td><td><b>${esc(people[0].nombre)}</b></td><td class="k">Cédula:</td><td>${esc(people[0].cedula)}</td></tr>
+      <tr><td class="k">Cargo:</td><td>${esc(people[0].cargo)}</td><td class="k">Departamento:</td><td>${esc(deptName(people[0].dept))}</td></tr></table></section>`}
     <section class="doc-sec"><h4>BIENES ENTREGADOS (${items.length})</h4><table class="ln"><thead><tr><th>Código</th><th>Bien</th><th>Marca / modelo / serie</th><th>Estado</th><th class="n">Valor</th></tr></thead><tbody>
       ${items.map(i=>`<tr><td><b>${esc(i.codigo)}</b></td><td>${esc(i.nombre)}</td><td>${esc([i.marca,i.modelo,i.serie&&'S/N '+i.serie].filter(Boolean).join(' · '))}</td><td>${esc(EST_INV[i.estado]?.label||'')}</td><td class="n">${+i.valor?money(i.valor):''}</td></tr>`).join('')}
       <tr class="tot"><td colspan="4">VALOR TOTAL</td><td class="n">${money(sum(items.map(i=>i.valor)))}</td></tr></tbody></table></section>
-    <section class="doc-sec"><h4>DECLARACIÓN</h4><div class="doc-obs">Declaro haber recibido los bienes detallados, identificados con su etiqueta de inventario, en el estado indicado. Me comprometo a usarlos solo para actividades de la empresa, cuidarlos y devolverlos cuando se me solicite o al terminar la relación laboral. Cualquier pérdida o daño por mal uso se procesará según el reglamento interno.</div></section>
-    <div class="doc-sign">
-      <div><b>RECIBE</b><span>Responsable de los bienes</span><div style="height:46px"></div><div class="ln2">Nombre: ${esc(e.nombre)}<br>C.I.: ${esc(e.cedula)}</div></div>
+    <section class="doc-sec"><h4>DECLARACIÓN</h4><div class="doc-obs">${pl ? DECL_EQUIPO : DECL_INDIV}</div></section>
+    <div class="doc-sign" style="flex-wrap:wrap">
+      ${people.map(e=>`<div><b>RECIBE</b><span>${pl?'Responsable del equipo':'Responsable de los bienes'}</span><div style="height:46px"></div><div class="ln2">Nombre: ${esc(e.nombre)}<br>C.I.: ${esc(e.cedula)}</div></div>`).join('')}
       <div><b>ENTREGA</b><span>${esc(c.razon||'BENDERAM S.A.S.')}</span><div style="height:46px"></div><div class="ln2">Nombre: ${esc(c.respNombre)}<br>Cargo: ${esc(c.respCargo)}</div></div>
     </div></div></article>`;
 }
+const DECL_INDIV = 'Declaro haber recibido los bienes detallados, identificados con su etiqueta de inventario, en el estado indicado. Me comprometo a usarlos solo para actividades de la empresa, cuidarlos y devolverlos cuando se me solicite o al terminar la relación laboral. Cualquier pérdida o daño por mal uso se procesará según el reglamento interno.';
+const DECL_EQUIPO = 'Declaramos haber recibido los bienes detallados, identificados con su etiqueta de inventario y en el estado indicado, para su uso compartido. Todas las personas que firman esta acta son responsables de ellos de forma conjunta: nos comprometemos a usarlos solo para actividades de la empresa, cuidarlos y devolverlos cuando se nos solicite. Cualquier pérdida o daño por mal uso se procesará según el reglamento interno.';
+function actaHTML(empId){
+  const e=S.emp[empId], solo=invSolo(empId), eqs=equiposInv(empId);
+  return (solo.length ? actaDocHTML([e], solo, false) : '')
+    + eqs.map(g=>actaDocHTML(g.ids.map(x=>S.emp[x]), g.items, true)).join('');
+}
 function openActa(empId){
   ED = {acta:empId};
-  openLayer(`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="acT"><div class="mbar"><h2 id="acT">Acta de entrega de ${esc(shortName(S.emp[empId].nombre))}</h2><div class="acts"><button class="btn" data-act="rol-print">Imprimir</button><button class="btn gold" data-act="acta-pdf" data-id="${empId}">Descargar PDF</button><button class="x" data-act="close" aria-label="Cerrar">×</button></div></div><div class="mscroll" id="printArea">${actaHTML(empId)}</div></div>`, true);
+  openLayer(`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="acT"><div class="mbar"><h2 id="acT">Actas de bienes de ${esc(shortName(S.emp[empId].nombre))}${(n=>n?` <small class="muted" style="font-size:13px;font-weight:400">· ${n} de equipo</small>`:'')(equiposInv(empId).length)}</h2><div class="acts"><button class="btn" data-act="rol-print">Imprimir</button><button class="btn gold" data-act="bienes-pdf" data-id="${empId}">Descargar PDF</button><button class="x" data-act="close" aria-label="Cerrar">×</button></div></div><div class="mscroll" id="printArea">${actaHTML(empId)}</div></div>`, true);
 }
 
 /* ---------- Multiagencia ---------- */
@@ -2929,31 +2950,60 @@ async function pdfFicha(id){
   signatures(D, ['Responsable del bien', e?e.nombre:'', e?'C.I. '+e.cedula:''], ['Entregado por', S.cfg.respNombre||'', S.cfg.respCargo||'']);
   await pdfSave(D, `ficha-${i.codigo}-${slug(i.nombre)}.pdf`);
 }
+function firmasVarias(D, grupos){ // firmas de 2 en 2
+  for(let k=0;k<grupos.length;k+=2) signatures(D, grupos[k], grupos[k+1]||[]);
+}
+const bienesTabla = (D, items) => table(D, [{h:'Foto', w:50, img:true},{h:'Código', w:66, bold:true},{h:'Bien', sub:true},{h:'Categoría', w:86},{h:'Estado', w:56},{h:'Asignado', w:58},{h:'Valor', w:60, align:'right'}],
+    items.map(i=>({key:i.id, img:i.mini, colors:{4:estadoColor(i.estado)}, cells:['', i.codigo, [i.nombre,[i.marca,i.modelo,i.serie&&'S/N '+i.serie].filter(Boolean).join(' · ')].filter(Boolean).join('\n'), i.categoria, EST_INV[i.estado]?.label||'', i.fechaAsignacion?fd(i.fechaAsignacion):'-', +i.valor?pmoney(i.valor):'-']})),
+    {minH:46, foot:['', '', `Total: ${items.length} ${items.length===1?'bien':'bienes'}`, '', '', '', pmoney(sum(items.map(i=>i.valor)))]});
+const firmaEntrega = () => ['Entrega', S.cfg.respNombre||(S.cfg.razon||'BENDERAM S.A.S.'), S.cfg.respCargo||''];
 async function actaBody(D, empId){
-  const e = S.emp[empId]; const items = invOf(empId);
+  const e = S.emp[empId]; const items = invSolo(empId);
   section(D, 'Datos del responsable');
   kvGrid(D, [['Nombre completo',e.nombre],['Cédula',e.cedula],['Cargo',e.cargo||'-'],['Departamento',deptName(e.dept)],['Celular',e.telefono||'-'],['Bienes a su cargo',`${items.length} · ${pmoney(sum(items.map(i=>i.valor)))}`]], 3);
   section(D, `Bienes a su cargo (${items.length})`);
-  await table(D, [{h:'Foto', w:50, img:true},{h:'Código', w:66, bold:true},{h:'Bien', sub:true},{h:'Categoría', w:86},{h:'Estado', w:56},{h:'Asignado', w:58},{h:'Valor', w:60, align:'right'}],
-    items.map(i=>({key:i.id, img:i.mini, colors:{4:estadoColor(i.estado)}, cells:['', i.codigo, [i.nombre,[i.marca,i.modelo,i.serie&&'S/N '+i.serie].filter(Boolean).join(' · ')].filter(Boolean).join('\n'), i.categoria, EST_INV[i.estado]?.label||'', i.fechaAsignacion?fd(i.fechaAsignacion):'-', +i.valor?pmoney(i.valor):'-']})),
-    {minH:46, foot:['', '', `Total: ${items.length} ${items.length===1?'bien':'bienes'}`, '', '', '', pmoney(sum(items.map(i=>i.valor)))]});
+  await bienesTabla(D, items);
+  const eqs = equiposInv(empId).length;
+  if(eqs) paragraph(D, `Además comparte bienes con otras personas: ${eqs===1?'constan en el acta de equipo':'constan en las '+eqs+' actas de equipo'} que se firman por separado.`, 8.8);
   section(D, 'Declaración de responsabilidad');
-  paragraph(D, 'Declaro que los bienes detallados, identificados con su etiqueta de inventario, están bajo mi responsabilidad en el estado indicado. Me comprometo a usarlos solo para actividades de la empresa, cuidarlos y devolverlos cuando se me solicite o al terminar la relación laboral. Cualquier pérdida o daño por mal uso se procesará según el reglamento interno.');
-  signatures(D, ['Responsable', e.nombre, 'C.I. '+e.cedula], ['Entrega', S.cfg.respNombre||(S.cfg.razon||'BENDERAM S.A.S.'), S.cfg.respCargo||'']);
+  paragraph(D, DECL_INDIV);
+  signatures(D, ['Responsable', e.nombre, 'C.I. '+e.cedula], firmaEntrega());
 }
+async function actaEquipoBody(D, g){
+  const ps = g.ids.map(x=>S.emp[x]);
+  section(D, `Responsables del equipo (${ps.length})`);
+  await table(D, [{h:'Nombre completo', bold:true},{h:'Cédula', w:80},{h:'Cargo', w:110},{h:'Departamento', w:110}], ps.map(e=>({cells:[e.nombre, e.cedula||'-', e.cargo||'-', deptName(e.dept)]})), {minH:22});
+  section(D, `Bienes compartidos (${g.items.length})`);
+  await bienesTabla(D, g.items);
+  section(D, 'Declaración de responsabilidad conjunta');
+  paragraph(D, DECL_EQUIPO);
+  ensure(D, 130);
+  firmasVarias(D, [...ps.map(e=>['Responsable', e.nombre, 'C.I. '+e.cedula]), firmaEntrega()]);
+}
+// arma un PDF con varias actas, cada una en su propia página
+async function actasPdf(partes, sub, file){
+  const D = await pdfNew('BIENES A CARGO', partes[0].sub, false);
+  for(let k=0;k<partes.length;k++){ if(k){ D.subtitle = partes[k].sub; pdfPage(D); } await partes[k].fn(D); }
+  await pdfSave(D, file);
+}
+const parteIndiv = id => ({sub:`${S.emp[id].nombre} · ${fd(todayS())}`, fn:D=>actaBody(D, id)});
+const parteEquipo = g => ({sub:`Equipo: ${equipoNombre(g)} · ${fd(todayS())}`, fn:D=>actaEquipoBody(D, g)});
 async function pdfActa(empId){
   const e = S.emp[empId];
   if(!e || !invOf(empId).length){ toast('Este colaborador no tiene bienes a su cargo.', true); return; }
-  const D = await pdfNew('BIENES A CARGO', `${e.nombre} · ${fd(todayS())}`, false);
-  await actaBody(D, empId);
-  await pdfSave(D, `bienes-a-cargo-${slug(e.nombre)}-${todayS()}.pdf`);
+  const partes = [...(invSolo(empId).length?[parteIndiv(empId)]:[]), ...equiposInv(empId).map(parteEquipo)];
+  await actasPdf(partes, '', `bienes-a-cargo-${slug(e.nombre)}-${todayS()}.pdf`);
+}
+async function pdfActaEquipo(key){
+  const g = equiposInv().find(x=>x.key===key);
+  if(!g){ toast('Ese equipo ya no comparte bienes.', true); return; }
+  await actasPdf([parteEquipo(g)], '', `acta-equipo-${g.ids.map(x=>slug(shortName(S.emp[x].nombre))).join('-')}-${todayS()}.pdf`);
 }
 async function pdfActaTodos(){
-  const ids = Object.values(S.emp).filter(e=>invOf(e.id).length).sort((a,b)=>a.nombre.localeCompare(b.nombre)).map(e=>e.id);
-  if(!ids.length){ toast('Nadie tiene bienes asignados todavía.', true); return; }
-  const D = await pdfNew('BIENES A CARGO', `Todo el personal · ${fd(todayS())}`, false);
-  for(let k=0;k<ids.length;k++){ if(k){ D.subtitle = `${S.emp[ids[k]].nombre} · ${fd(todayS())}`; pdfPage(D); } else D.subtitle=''; await actaBody(D, ids[k]); }
-  await pdfSave(D, `bienes-a-cargo-todo-el-personal-${todayS()}.pdf`);
+  const ids = Object.values(S.emp).filter(e=>invSolo(e.id).length).sort((a,b)=>a.nombre.localeCompare(b.nombre)).map(e=>e.id);
+  const partes = [...ids.map(parteIndiv), ...equiposInv().map(parteEquipo)];
+  if(!partes.length){ toast('Nadie tiene bienes asignados todavía.', true); return; }
+  await actasPdf(partes, '', `bienes-a-cargo-todo-el-personal-${todayS()}.pdf`);
 }
 function personaPdfForm(){
   const con = Object.values(S.emp).map(e=>({e, n:invOf(e.id).length})).filter(x=>x.n).sort((a,b)=>a.e.nombre.localeCompare(b.e.nombre));
@@ -2975,7 +3025,10 @@ Object.assign(ACT, {
   'inv-pdf':(d,b)=>runPdf(b, ()=>pdfFicha(d.id)),
   'inv-danio':d=>{ const i=S.inv[d.id]; closeLayer(); mulForm(i.responsable, null, {tipo:'danio', fecha:todayS(), motivo:`Daño o pérdida del bien ${i.codigo} ${i.nombre}${+i.valor?' (valor registrado '+money(i.valor)+')':''}`}); },
   'inv-pdf-all':(d,b)=>runPdf(b, pdfInventario),
-  'acta-pdf':(d,b)=>runPdf(b, ()=>pdfActa(d.id || (ED && ED.acta))),
+  'bienes-pdf':(d,b)=>runPdf(b, ()=>pdfActa(d.id || (ED && ED.acta))),
+  'acta-eq-pdf':(d,b)=>runPdf(b, ()=>pdfActaEquipo(d.k)),
+  'acta-eq':d=>{ const g = equiposInv().find(x=>x.key===d.k); if(!g) return; ED = {acta:g.ids[0]};
+    openLayer(`<div class="modal" role="dialog" aria-modal="true" aria-labelledby="acT"><div class="mbar"><h2 id="acT">Acta del equipo: ${esc(equipoNombre(g))}</h2><div class="acts"><button class="btn" data-act="rol-print">Imprimir</button><button class="btn gold" data-act="acta-eq-pdf" data-k="${esc(g.key)}">Descargar PDF</button><button class="x" data-act="close" aria-label="Cerrar">×</button></div></div><div class="mscroll" id="printArea">${actaDocHTML(g.ids.map(x=>S.emp[x]), g.items, true)}</div></div>`, true); },
   'acta-pdf-sel':(d,b)=>runPdf(b, ()=>pdfActa($('#pp_emp').value)),
   'acta-pdf-todos':(d,b)=>runPdf(b, pdfActaTodos),
   'persona-pdf':()=>personaPdfForm()
@@ -4074,12 +4127,19 @@ bienesPorPersona = function(){
     <div class="pc-h"><div><h3>${esc(title)}</h3><small class="muted">${sub}</small></div><b class="num">${list.length}</b></div>
     ${warn?`<div class="calcbox" style="margin-bottom:8px">${warn}</div>`:''}
     ${list.length?`<ul>${list.map(x=>li(x, key)).join('')}</ul>`:'<p class="muted drop-empty">Sin bienes. Arrastra uno aquí para asignárselo.</p>'}
-    <div class="acts">${list.length&&!n?`<button class="btn sm" data-act="inv-move-many" data-ids="${list.map(x=>x.i.id).join(',')}" data-from="${empId||(key==='bodega'?'bodega':'')}">${key==='bodega'?'Sacar de bodega':'Mover bienes'}</button>`:''}${empId?`<button class="btn sm quiet" data-act="new-inv" data-emp="${empId}">Asignar bien</button>${list.length&&!n?`<button class="btn sm quiet" data-act="acta" data-id="${empId}">Ver acta</button><button class="btn sm gold" data-act="acta-pdf" data-id="${empId}">Descargar PDF</button>`:''}`:''}</div></div>`;
+    <div class="acts">${list.length&&!n?`<button class="btn sm" data-act="inv-move-many" data-ids="${list.map(x=>x.i.id).join(',')}" data-from="${empId||(key==='bodega'?'bodega':'')}">${key==='bodega'?'Sacar de bodega':'Mover bienes'}</button>`:''}${empId?`<button class="btn sm quiet" data-act="new-inv" data-emp="${empId}">Asignar bien</button>${list.length&&!n?`<button class="btn sm quiet" data-act="acta" data-id="${empId}">Ver acta</button><button class="btn sm gold" data-act="bienes-pdf" data-id="${empId}">Descargar PDF</button>`:''}`:''}</div></div>`;
   const bar = `<div class="dnd-bar ${n?'on':''}"><div><b>${n?`${n} ${n===1?'cambio':'cambios'} sin guardar`:'Arrastra y suelta para reasignar'}</b><small>${n?'Revisa los bienes marcados y pulsa Guardar cambios.':'Arrastra un bien a la tarjeta de otra persona para pasárselo. Mantén <kbd>Ctrl</kbd> (<kbd>⌥ Option</kbd> en Mac) al soltar para <b>compartirlo</b>: queda con las dos personas.'}</small></div>${n?`<div class="acts"><button class="btn sm quiet" data-act="inv-dnd-undo">Descartar</button><button class="btn sm gold" data-act="inv-dnd-save">Guardar cambios</button></div>`:''}</div>`;
   return bar + `<div class="pcards">${emps.map(({e,items})=>card(e.nombre, `${esc(e.cargo||'Sin cargo')}, ${esc(deptName(e.dept))}${items.length?` · ${money(sum(items.map(x=>x.i.valor)))}`:''}`, items, e.id, e.activo===false&&items.length?'Colaborador inactivo con bienes a su cargo. Reasígnalos o regístralos como devueltos.':'', e.id)).join('')}
     ${card('Sin responsable', 'Bienes sin asignar', libres, 'libre', '', null)}
-    ${card('Bodega', 'Guardados, sin uso', enBod, 'bodega', '', null)}</div>`;
+    ${card('Bodega', 'Guardados, sin uso', enBod, 'bodega', '', null)}</div>${equiposCards()}`;
 };
+function equiposCards(){
+  const eqs = equiposInv(); if(!eqs.length) return '';
+  return `<h2 style="margin:26px 0 4px;font-size:19px">Actas de equipo</h2><p class="muted" style="margin:0 0 12px">Bienes compartidos por dos o más personas. Cada grupo firma una sola acta con todos sus integrantes.</p>
+  <div class="pcards">${eqs.map(g=>`<div class="pcard"><div class="pc-h"><div><h3>${esc(equipoNombre(g))}</h3><small class="muted">${g.ids.length} personas · ${money(sum(g.items.map(i=>i.valor)))}</small></div><b class="num">${g.items.length}</b></div>
+    <ul>${g.items.map(i=>`<li><button class="lrow" data-act="edit-inv" data-id="${i.id}">${i.mini?`<img class="ithumb sm" src="${esc(i.mini)}" alt="" loading="lazy">`:''}<span class="tag num">${esc(i.codigo)}</span><span>${esc(i.nombre)}</span></button></li>`).join('')}</ul>
+    <div class="acts"><button class="btn sm quiet" data-act="acta-eq" data-k="${esc(g.key)}">Ver acta</button><button class="btn sm gold" data-act="acta-eq-pdf" data-k="${esc(g.key)}">Descargar PDF</button></div></div>`).join('')}</div>`;
+}
 let DND = null;
 document.addEventListener('dragstart', e=>{ const li = e.target.closest && e.target.closest('[data-drag]'); if(!li) return; DND = {id:li.dataset.drag, from:li.dataset.from}; e.dataTransfer.effectAllowed = 'copyMove'; try{ e.dataTransfer.setData('text/plain', li.dataset.drag); }catch(_){} li.classList.add('dragging'); document.body.classList.add('dnd-on'); });
 document.addEventListener('dragend', e=>{ document.querySelectorAll('.dragging,.drop-ok').forEach(x=>x.classList.remove('dragging','drop-ok')); document.body.classList.remove('dnd-on'); DND = null; });
