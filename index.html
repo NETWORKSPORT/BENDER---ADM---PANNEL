@@ -504,7 +504,7 @@ const DEF_CFG = {razon:'BENDERAM S.A.S.', comercial:'BENDERAM', ruc:'', direccio
 const KEYS = ['emp','mul','rol','cua','fin','age','com','inv','mag','per','rep'];
 const COL = {emp:'empleados', mul:'multas', rol:'roles', cua:'cuadres', fin:'movimientos', age:'agencias', com:'comisiones', inv:'inventario', mag:'multiagencia', per:'permisos', rep:'reportes'};
 const S = {emp:{}, mul:{}, rol:{}, cua:{}, fin:{}, age:{}, com:{}, inv:{}, mag:{}, per:{}, cfg:clone(DEF_CFG)};
-const UI = {perF:'', perDay:null, invTab:'bienes', invQ:'', invCat:'all', mMonth:null, view:'resumen', dept:'all', q:'', month:null, mulF:'pendiente', ready:false, cajaMonth:null, finMonth:null, finTab:'mov', agF:'all', agQ:'', empTab:'datos'};
+const UI = {perF:'', perDay:null, invTab:'bienes', invQ:'', invCat:'all', mMonth:null, view:'resumen', dept:'all', q:'', month:null, mulF:'todas', ready:false, cajaMonth:null, finMonth:null, finTab:'mov', agF:'all', agQ:'', empTab:'datos'};
 const LKEY = 'benderam-nomina-v1';
 let db = null, mode = 'local', downloads = null, ED = null, pendingRender = false;
 
@@ -1005,12 +1005,12 @@ function mulStatus(m){
   return `<span class="pill aprobado">Registrado</span>`;
 }
 VIEWS.multas = function(){
-  const all = Object.values(S.mul).sort((a,b)=>b.fecha.localeCompare(a.fecha));
+  const all = Object.values(S.mul).sort((a,b)=>b.fecha.localeCompare(a.fecha) || (b.creado||'').localeCompare(a.creado||''));
   const ym = todayYM();
   const pend = all.filter(m=>m.estado==='pendiente');
   const apl = all.filter(m=>m.estado==='aplicada' && m.fecha.slice(0,7)===ym);
   const perm = all.filter(m=>m.tipo.startsWith('permiso') && m.fecha.slice(0,7)===ym && m.estado!=='anulada');
-  const F = {pendiente:['Por descontar',m=>m.estado==='pendiente'], aplicada:['Descontadas',m=>m.estado==='aplicada'], faltante:['Faltantes de caja',m=>m.tipo==='faltante'], permisos:['Permisos',m=>m.tipo.startsWith('permiso')], anulada:['Anuladas',m=>m.estado==='anulada'], todas:['Todas',()=>true]};
+  const F = {todas:['Todas',()=>true], pendiente:['Por descontar',m=>m.estado==='pendiente'], aplicada:['En rol',m=>m.estado==='aplicada'], faltante:['Faltantes de caja',m=>m.tipo==='faltante'], permisos:['Permisos',m=>m.tipo.startsWith('permiso')], anulada:['Anuladas',m=>m.estado==='anulada']};
   const list = all.filter(F[UI.mulF][1]);
   const head = `<header class="vh"><div><h1>Multas y sanciones</h1><p class="sub">Todo lo que registres aquí se descuenta solo en el siguiente rol de pago del colaborador. Los valores sugeridos salen del reglamento interno.</p></div><div class="acts"><button class="btn" data-act="go-empresa" data-tab="reglamento">Reglamento</button><button class="btn gold" data-act="new-mul" ${activeEmps().length?'':'disabled'}>Registrar multa o permiso</button></div></header>`;
   if(!all.length) return head + emptyBlock('Sin multas registradas', activeEmps().length ? 'Registra multas, sanciones o permisos. Los que tienen valor se descuentan en el rol del período correspondiente.' : 'Primero registra colaboradores en Personal.', activeEmps().length?`<button class="btn gold" data-act="new-mul">Registrar multa o permiso</button>`:'');
@@ -1265,7 +1265,7 @@ function ask(title, msg, okLabel, danger){
 let tt;
 let PEND_TS = 0;
 function toast(msg, err){
-  if(!err && typeof PEND!=='undefined' && PEND.length && Date.now()-PEND_TS < 2000 && !/guardar cambios|guardad[oa]s?\b.*sheets|descartad/i.test(msg)) msg = String(msg).replace(/\.?\s*$/,'') + '. Falta pulsar «Guardar cambios» para que quede guardado.';
+  if(!err && typeof PEND!=='undefined' && PEND.length && Date.now()-PEND_TS < 2000 && !/guardar cambios|guardad[oa]s?\b.*sheets|guardándose|descartad/i.test(msg)) msg = String(msg).replace(/\.?\s*$/,'') + '. Falta pulsar «Guardar cambios» para que quede guardado.';
   document.querySelectorAll('.toast').forEach(t=>t.remove());
   const t = document.createElement('div'); t.className='toast'+(err?' err':''); t.setAttribute('role','status'); t.textContent=msg;
   document.body.appendChild(t); clearTimeout(tt); tt=setTimeout(()=>t.remove(), err?5200:2800);
@@ -1401,11 +1401,16 @@ async function submitMul(form){
   else { dias = +v.dias; if(v.tipo==='permiso_sin') monto = r2((+e.sueldo||0)/30*dias); }
   const prev = S.mul[id]||{};
   const data = {...prev, id, empId:v.empId, tipo:v.tipo, fecha:v.fecha, motivo:v.motivo.trim(), monto, dias, estado: TIPOS[v.tipo].descuenta ? 'pendiente':'registrado', rolId:null, cuadreId: prev.cuadreId || form.dataset.ref || null, creado:prev.creado||new Date().toISOString()};
+  const previos = new Set(PEND);
   closeLayer(); await put('mul', id, data);
   if(data.cuadreId && S.cua[data.cuadreId]) await put('cua', data.cuadreId, {...S.cua[data.cuadreId], multaId:id});
   const ar = data.estado==='pendiente' ? await autoRol(data.empId) : {n:0,apro:0};
+  UI.mulF = 'todas'; // que lo recién registrado siempre quede a la vista, aunque ya haya entrado en un rol
+  const envio = guardarYa(previos);
   render();
-  toast((data.estado==='pendiente' ? 'Registrado. Se descontará en el rol de ese mes.' : 'Permiso registrado.') + autoMsg(ar));
+  const que = TIPOS[data.tipo].label, quien = shortName(e.nombre);
+  toast(`${prev.id?'Actualizado':'Registrado'}: ${que.toLowerCase()} de ${quien}.` + (data.estado==='pendiente' && !ar.n && !ar.apro ? ' Se descontará en el rol de ese mes.' : '') + autoMsg(ar) + (envio ? ' Guardándose en Google Sheets…' : ''));
+  if(envio){ await envio; if(!FALLIDOS.some(x=>x.col==='mul' && x.id===id)) toast(`Guardado en Google Sheets: ${que.toLowerCase()} de ${quien}.`); }
 }
 
 /* --- cuadre de caja --- */
@@ -2354,6 +2359,19 @@ async function guardarPendientes(){
   const w = rcWin(); if(w) await w.rcGuardar();
   updPend(); toast('Cambios guardados.'); return true;
 }
+/* Guarda de una vez lo que un formulario acaba de registrar, sin esperar a "Guardar cambios".
+   "previos" son los cambios que ya estaban pendientes: esos siguen esperando la confirmación,
+   salvo los que forman parte del mismo rol (sus multas y el saldo de sus deudas). */
+function guardarYa(previos){
+  if(!confirmaAdmin()) return null;
+  const ya = new Set(PEND.filter(x=>x.t==='put' && !previos.has(x)));
+  [...ya].filter(x=>x.col==='rol').forEach(({data:r})=>PEND.forEach(x=>{ if(x.t!=='put') return;
+    if((x.col==='mul' && (r.multas||[]).some(m=>m.id===x.id)) || (x.col==='emp' && x.id===r.empId && (r.deudas||[]).length)) ya.add(x); }));
+  if(!ya.size) return null;
+  PEND = PEND.filter(x=>!ya.has(x)); PEND_TS = 0;
+  ya.forEach(x=>{ BATCH = BATCH.filter(y=>!(y.col===x.col && y.id===x.id)); BATCH.push({col:x.col, id:x.id, data:x.data}); });
+  const envio = flushBatch(); updPend(); return envio;
+}
 async function descartarPendientes(){
   if(!(await ask('Descartar cambios', 'Se perderán los cambios que no guardaste y se volverá a lo que está en Google Sheets.', 'Descartar', true))) return;
   PEND = []; const w = rcWin(); if(w) w.rcDescartar(); updPend(); await reload(false); toast('Cambios descartados.');
@@ -2374,7 +2392,7 @@ function sheetPut(col, id, data){
 }
 function flushBatch(){
   const items = BATCH; BATCH = []; if(!items.length) return;
-  enqueue(()=>enviarItems(items));
+  return enqueue(()=>enviarItems(items));
 }
 function sheetDel(col, id){
   if(confirmaAdmin()){ PEND = PEND.filter(x=>!(x.col===col && x.id===id)); PEND.push({t:'del', col, id}); PEND_TS = Date.now(); updPend(); return; }
@@ -2386,6 +2404,8 @@ window.addEventListener('beforeunload', e=>{ if(mode==='sheet' && pendTotal()){ 
 const ckey = () => 'benderam-cache-' + (SES ? SES.usuario : '');
 function saveCache(d){ try{ localStorage.setItem(ckey(), JSON.stringify({at:Date.now(), data:d})); }catch(e){} }
 function readCache(){ try{ return JSON.parse(localStorage.getItem(ckey())||'null'); }catch(e){ return null; } }
+/* la copia de este navegador se actualiza con lo ya guardado, para que al recargar la página aparezca de inmediato */
+function cacheGuardados(items){ const c = readCache(); if(!c || !c.data) return; items.forEach(it=>{ (c.data[it.col] = c.data[it.col]||{})[it.id] = it.data; }); saveCache(c.data); }
 function startRefresh(){ clearInterval(refreshTimer); refreshTimer = setInterval(()=>{ if(SES && !$('#layer').innerHTML && document.visibilityState==='visible') reload(true); }, 60000); }
 function applyData(d){
   KEYS.forEach(k=>{ S[k] = (d && d[k]) || {}; });
@@ -4343,10 +4363,10 @@ async function enviarItems(items){
   items.forEach(it=>{ const n = JSON.stringify(it.data||{}).length; if(n > MAX_REG) marcarFallido(it, `Registro demasiado grande (${Math.round(n/1000)} mil caracteres; Google acepta hasta 49 mil). Hay que reducir su contenido.`); else ok.push(it); });
   for(let i=0;i<ok.length;i+=80){ const part = ok.slice(i,i+80);
     const j = await api('bulk', {items:part});
-    if(j.ok){ part.forEach(it=>quitarFallido(it.col, it.id)); continue; }
+    if(j.ok){ part.forEach(it=>quitarFallido(it.col, it.id)); cacheGuardados(part); continue; }
     if(esSesion(j.error) || part.length===1){ part.forEach(it=>marcarFallido(it, j.error)); continue; }
     // 2) si falla un lote, se prueba uno por uno para que los buenos sí entren
-    for(const it of part){ const k = await api('bulk', {items:[it]}); if(k.ok) quitarFallido(it.col, it.id); else marcarFallido(it, k.error); }
+    for(const it of part){ const k = await api('bulk', {items:[it]}); if(k.ok){ quitarFallido(it.col, it.id); cacheGuardados([it]); } else marcarFallido(it, k.error); }
   }
   guardarFallidos();
   if(FALLIDOS.length) toast(`${FALLIDOS.length} ${FALLIDOS.length===1?'cambio no se guardó':'cambios no se guardaron'} en Google Sheets. Se reintentará solo; mira el aviso rojo.`, true);
