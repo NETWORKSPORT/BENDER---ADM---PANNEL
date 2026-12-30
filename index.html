@@ -625,7 +625,9 @@ function projection(emp,p){
   const mul = sum(pendingMultas(emp.id,p.hasta).map(m=>m.monto));
   const deu = typeof deudasParaRol==='function' ? sum(deudasParaRol(emp.id, p.desde.slice(0,7), null, p.n, emp.frecuencia).map(x=>x.monto)) : 0;
   const desc = r2(iess+mul+deu);
-  return {ing:sueldo, desc, mul, deu, neto:r2(sueldo-desc)};
+  const bonos = sum(bonosParaRol(emp.id, p.desde.slice(0,7), null, p.n, emp.frecuencia).map(x=>x.monto));
+  const ing = r2(sueldo+bonos);
+  return {ing, desc, mul, deu, bonos, neto:r2(ing-desc)};
 }
 function calc(r){
   const i=r.ing, d=r.desc, n=v=>Number(v)||0;
@@ -634,10 +636,11 @@ function calc(r){
   const multas = sum((r.multas||[]).map(m=>m.monto));
   const base = n(i.sueldo)+hsup+hext+n(i.comisiones)+n(i.bonificaciones);
   const iess = 0; /* BENDERAM no aporta al IESS */
-  const totIng = r2(base + n(i.otrosIngresos) + n(i.otros));
+  const bonos = sum((r.bonos||[]).map(x=>x.monto));
+  const totIng = r2(base + bonos + n(i.otrosIngresos) + n(i.otros));
   const deu = r2(sum((r.deudas||[]).map(x=>x.monto)));
   const totDesc = r2(iess + n(d.anticipos)+n(d.prestamos)+n(d.autorizados)+multas+deu+n(d.otrosDesc)+n(d.otros));
-  r.calc = {hsup, hext, multas, deu, iess, totIng, totDesc, neto:r2(totIng-totDesc)};
+  r.calc = {hsup, hext, bonos, multas, deu, iess, totIng, totDesc, neto:r2(totIng-totDesc)};
   return r;
 }
 function rowsForMonth(ym){
@@ -690,7 +693,7 @@ function buildRol(emp, p, ym){
     sueldoMensual:+emp.sueldo||0, afiliado:false, iessPct:0,
     ing:{sueldo, dias, hsupH:0, hextH:0, comisiones:0, bonificaciones:0, otrosIngresos:0, otros:0},
     desc:{anticipos:0, prestamos:0, autorizados:0, otrosDesc:0, otros:0},
-    multas: pend.map(snapMulta), deudas: deudasParaRol(emp.id, ym, null, p.n, emp.frecuencia), obs: dias < p.base ? `Sueldo proporcional por ${dias} días laborados, del ${fd(p.desde)} al ${fd(p.hasta)}.` : '',
+    multas: pend.map(snapMulta), deudas: deudasParaRol(emp.id, ym, null, p.n, emp.frecuencia), bonos: bonosParaRol(emp.id, ym, `${emp.id}_${ym}_${p.n}`, p.n, emp.frecuencia), obs: dias < p.base ? `Sueldo proporcional por ${dias} días laborados, del ${fd(p.desde)} al ${fd(p.hasta)}.` : '',
     estado:'borrador', calcV:2, creado:new Date().toISOString()
   };
   return {r:calc(r), pend};
@@ -963,7 +966,7 @@ VIEWS.roles = function(){
   const sinSueldo = activeEmps().filter(e=>!(+e.sueldo>0)).length;
   let ti=0, td=0, tn=0, tp=0;
   rows.forEach(x=>{ const v = x.rol ? x.rol.calc : projection(x.emp,x.p); const ing = x.rol?v.totIng:v.ing, des = x.rol?v.totDesc:v.desc; ti+=ing; td+=des; tn+=v.neto; if(x.rol&&x.rol.estado==='pagado') tp+=v.neto; });
-  let head = `<header class="vh"><div><h1>Roles de pago</h1><p class="sub">El sistema calcula período, multas y deudas de cada colaborador. La fecha de pago la eliges tú.</p></div>
+  let head = `<header class="vh"><div><h1>Roles de pago</h1><p class="sub">El sistema calcula período, bonos, multas y deudas de cada colaborador. La fecha de pago la eliges tú.</p></div>
     <div class="acts"><div class="monthnav"><button class="btn sm" data-act="month" data-k="-1" aria-label="Mes anterior">‹</button><b>${esc(monthLabel(ym))}</b><button class="btn sm" data-act="month" data-k="1" aria-label="Mes siguiente">›</button></div>
     ${ym!==todayYM()?'<button class="btn sm quiet" data-act="month" data-k="0">Mes actual</button>':''}${rows.some(x=>x.rol)?`<button class="btn" data-act="rol-regen-mes" data-ym="${ym}">Volver a generar el mes</button><button class="btn gold" data-act="rol-zip" data-ym="${ym}">Descargar todos los roles</button>`:''}</div></header>
     ${sinSueldo?`<div class="note"><span>${sinSueldo} ${sinSueldo===1?'colaborador no tiene':'colaboradores no tienen'} sueldo registrado y no aparecen aquí.</span><button class="btn sm" data-act="go-dept" data-id="all">Revisar personal</button></div>`:''}
@@ -986,7 +989,7 @@ VIEWS.roles = function(){
     <td><b>${esc(x.emp.nombre)}</b><small>${esc(deptName(x.emp.dept))}</small></td>
     <td class="num">${esc(fd(x.p.desde))} al ${esc(fd(x.p.hasta))}${x.emp.frecuencia==='quincenal'?`<small>Quincena ${x.p.n}</small>`:''}</td>
     <td class="num"><b>${esc(fd(x.p.pago))}</b></td>
-    <td class="r num ${cls}">${money(x.rol?v.totIng:v.ing)}</td>
+    <td class="r num ${cls}">${money(x.rol?v.totIng:v.ing)}${v.bonos?`<small class="pos">Bonos ${money(v.bonos)}</small>`:''}</td>
     <td class="r num ${cls}">${money(x.rol?v.totDesc:v.desc)}${mul?`<small class="neg">Multas y permisos ${money(mul)}</small>`:''}${deuV?`<small class="neg">Anticipos y deudas ${money(deuV)}</small>`:''}</td>
     <td class="r num ${cls}"><b>${money(v.neto)}</b></td>
     <td><span class="pill ${st.k}">${st.t}</span></td>
@@ -1629,6 +1632,7 @@ function docHTML(r, ed){
   const ingRow = (l,q,v) => `<tr><td>${l}</td><td class="q">${q}</td><td class="n">${v}</td></tr>`;
   const desRow = (l,v,auto) => `<tr${auto?' class="auto"':''}><td>${l}</td><td class="n">${v}</td></tr>`;
   const deuList = (r.deudas||[]).map((x,ix)=>`<li>${esc(DEU_TIPOS[x.tipo]||x.tipo)}: ${esc(x.concepto)} (${ed?`<input class="doc-in mini" data-k="deu.${ix}" type="number" step="0.01" min="0" value="${x.monto}" aria-label="Valor del descuento">`:money(x.monto)}). Saldo pendiente después de este rol: <span data-deu="${ix}">${money(Math.max(0,r2((x.saldoAntes||0)-(+x.monto||0))))}</span>${ed?` <button class="doc-x noprint" data-act="rol-rm-deu" data-id="${x.id}" aria-label="Quitar del rol">Quitar</button>`:''}</li>`).join('');
+  const bonList = (r.bonos||[]).map(x=>`<li>${esc(bonNombre(x))} (${money(x.monto)})${ed?` <button class="doc-x noprint" data-act="rol-rm-bon" data-id="${x.id}" aria-label="Quitar bono del rol">Quitar</button>`:''}</li>`).join('');
   const mulList = (r.multas||[]).map((m,ix)=>`<li>${esc(fd(m.fecha))}, ${esc(TIPOS[m.tipo]?.label||m.tipo)}: ${esc(m.motivo)} (${ed?`<input class="doc-in mini" data-k="mul.${ix}" type="number" step="0.01" min="0" value="${m.monto}" aria-label="Valor de la multa">`:money(m.monto)})${ed?` <button class="doc-x noprint" data-act="rol-rm-mul" data-id="${m.id}" aria-label="Quitar del rol">Quitar</button>`:''}</li>`).join('');
   return `<article class="doc">
   <header class="doc-head"><img src="${LOGO}" alt="BENDERAM">
@@ -1666,6 +1670,7 @@ function docHTML(r, ed){
         ${ingRow('Horas extraordinarias (100%)', qty('ing.hextH',i.hextH,'h'), o('hext'))}
         ${ingRow('Comisiones','',fld('ing.comisiones',i.comisiones))}
         ${ingRow('Bonificaciones','',fld('ing.bonificaciones',i.bonificaciones))}
+        ${(r.bonos||[]).length?`<tr class="auto"><td>Bonos registrados (${r.bonos.length})</td><td class="q"></td><td class="n">${o('bonos')}</td></tr>`:''}
         ${ingRow(lb('oi'),'',fld('ing.otrosIngresos',i.otrosIngresos))}
         ${ingRow(lb('o'),'',fld('ing.otros',i.otros))}
         <tr class="tot"><td colspan="2">TOTAL INGRESOS</td><td class="n">${o('totIng')}</td></tr>
@@ -1688,7 +1693,7 @@ function docHTML(r, ed){
       </div>
       <table class="kv kv4" style="border-top:1px solid #E3DACB"><tr><td class="k">Forma de pago:</td><td>${tx('e.formaPago',r.e.formaPago,'Forma de pago')}</td><td class="k">Banco / institución:</td><td>${tx('e.banco',r.e.banco,'Banco')}</td></tr><tr><td class="k">Número de cuenta:</td><td colspan="3">${tx('e.cuenta',r.e.cuenta,'Número de cuenta')}</td></tr></table>
     </section>
-    <section class="doc-sec"><h4>OBSERVACIONES</h4><div class="doc-obs">${ed?`<textarea class="doc-in" data-k="obs" placeholder="Notas para este rol">${esc(r.obs)}</textarea>`:esc(r.obs)}${mulList?`<div style="margin-top:6px"><b>Detalle de descuentos por multas, sanciones y faltantes:</b><ul>${mulList}</ul></div>`:''}${deuList?`<div style="margin-top:6px"><b>Detalle de anticipos, préstamos y deudas:</b><ul>${deuList}</ul></div>`:''}</div></section>
+    <section class="doc-sec"><h4>OBSERVACIONES</h4><div class="doc-obs">${ed?`<textarea class="doc-in" data-k="obs" placeholder="Notas para este rol">${esc(r.obs)}</textarea>`:esc(r.obs)}${bonList?`<div style="margin-top:6px"><b>Detalle de bonos:</b><ul>${bonList}</ul></div>`:''}${mulList?`<div style="margin-top:6px"><b>Detalle de descuentos por multas, sanciones y faltantes:</b><ul>${mulList}</ul></div>`:''}${deuList?`<div style="margin-top:6px"><b>Detalle de anticipos, préstamos y deudas:</b><ul>${deuList}</ul></div>`:''}</div></section>
     <div class="doc-sign">
       <div><b>FIRMA DEL TRABAJADOR</b><span>Recibí conforme</span><div style="height:46px"></div><div class="ln2">Nombre: ${esc(r.e.nombre)}<br>C.I.: ${esc(r.e.cedula)}</div></div>
       <div><b>${esc(c.razon||'BENDERAM S.A.S.')}</b><span>Responsable / gerencia</span><div style="height:46px"></div><div class="ln2">Nombre: ${esc(c.respNombre)}<br>Cargo: ${esc(c.respCargo)}<br>Sello:</div></div>
@@ -1700,9 +1705,10 @@ function rolModal(){
   const st = nuevo ? {k:'borrador', t:'Vista previa, sin guardar'} : statusOf({rol:r, p:{pago:r.pago}});
   const pendNew = pendingMultas(r.empId, r.hasta).filter(m=>!r.multas.some(x=>x.id===m.id));
   const deuNew = typeof deudasParaRol==='function' ? deudasParaRol(r.empId, r.ym, r.id, r.n, r.frecuencia).filter(x=>!(r.deudas||[]).some(y=>y.id===x.id)) : [];
+  const bonNew = bonosParaRol(r.empId, r.ym, r.id, r.n, r.frecuencia).filter(x=>!(r.bonos||[]).some(y=>y.id===x.id));
   let acts = '';
   if(nuevo) acts = `<button class="btn quiet" data-act="close">Cancelar</button><button class="btn" data-act="rol-save">Guardar borrador</button><button class="btn" data-act="rol-save-pdf">Guardar y descargar PDF</button><button class="btn gold" data-act="rol-approve">Aprobar rol</button>`;
-  else if(r.estado==='borrador') acts = `<button class="btn quiet bad" data-act="rol-del">Eliminar</button>${pendNew.length?`<button class="btn" data-act="rol-refresh-mul">Actualizar multas (${pendNew.length})</button>`:''}${deuNew.length?`<button class="btn" data-act="rol-refresh-deu">Agregar deudas (${deuNew.length})</button>`:''}<button class="btn" data-act="rol-save">Guardar borrador</button><button class="btn" data-act="rol-save-pdf">Guardar y descargar PDF</button><button class="btn gold" data-act="rol-approve">Aprobar rol</button>`;
+  else if(r.estado==='borrador') acts = `<button class="btn quiet bad" data-act="rol-del">Eliminar</button>${pendNew.length?`<button class="btn" data-act="rol-refresh-mul">Actualizar multas (${pendNew.length})</button>`:''}${deuNew.length?`<button class="btn" data-act="rol-refresh-deu">Agregar deudas (${deuNew.length})</button>`:''}${bonNew.length?`<button class="btn" data-act="rol-refresh-bon">Agregar bonos (${bonNew.length})</button>`:''}<button class="btn" data-act="rol-save">Guardar borrador</button><button class="btn" data-act="rol-save-pdf">Guardar y descargar PDF</button><button class="btn gold" data-act="rol-approve">Aprobar rol</button>`;
   else if(r.estado==='aprobado') acts = `<button class="btn quiet" data-act="rol-draft">Volver a borrador para editar</button><button class="btn" data-act="rol-pdf">Descargar PDF</button><button class="btn gold" data-act="rol-pay">Marcar como pagado</button>`;
   else acts = `<span class="muted" style="font-size:13px">Pagado el ${fd(r.pagadoEn)}</span><button class="btn quiet" data-act="rol-unpay">Deshacer pago</button><button class="btn gold" data-act="rol-pdf">Descargar PDF</button>`;
   return `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="rolT">
@@ -1742,7 +1748,7 @@ async function pdfRol(r){
   section(D, 'Datos del trabajador');
   kvGrid(D, [['Nombre completo',r.e.nombre],['Cédula',r.e.cedula],['Código',r.e.codigo||'-'],['Cargo',r.e.cargo||'-'],['Departamento',deptName(r.e.dept)],['Tipo de contrato',r.e.contrato||'-'],['Período',`${fd(r.desde)} al ${fd(r.hasta)}`],['Fecha de pago',fd(r.pago)]], 3);
   section(D, 'Detalle de la remuneración');
-  const ingRows=[['Sueldo / salario', i.dias?`${i.dias} días`:'', i.sueldo],['Horas suplementarias (50%)', i.hsupH?`${i.hsupH} h`:'', k.hsup],['Horas extraordinarias (100%)', i.hextH?`${i.hextH} h`:'', k.hext],['Comisiones','',i.comisiones],['Bonificaciones','',i.bonificaciones],[L.oi,'',i.otrosIngresos],[L.o,'',i.otros]];
+  const ingRows=[['Sueldo / salario', i.dias?`${i.dias} días`:'', i.sueldo],['Horas suplementarias (50%)', i.hsupH?`${i.hsupH} h`:'', k.hsup],['Horas extraordinarias (100%)', i.hextH?`${i.hextH} h`:'', k.hext],['Comisiones','',i.comisiones],['Bonificaciones','',i.bonificaciones],...((r.bonos||[]).length?[[`Bonos registrados (${r.bonos.length})`,'',k.bonos]]:[]),[L.oi,'',i.otrosIngresos],[L.o,'',i.otros]];
   const desRows=[['Otros anticipos','',d.anticipos],['Otros préstamos','',d.prestamos],['Descuentos autorizados','',d.autorizados],[`Multas, permisos y daños (${(r.multas||[]).length})`,'',k.multas],[`Anticipos y deudas registrados (${(r.deudas||[]).length})`,'',k.deu],[L.od,'',d.otrosDesc],[L.o2,'',d.otros]];
   ensure(D, 20 + 8*18 + 22 + 10);
   const W=D.W-2*D.M, gap=16, cw=(W-gap)/2, y0=D.y;
@@ -1763,9 +1769,10 @@ async function pdfRol(r){
   txt(D,'VALOR NETO A RECIBIR',nx+16,D.y+20,{size:8.5,bold:true,color:'#C9BC9F'}); txt(D,pmoney(k.neto),nx+16,D.y+48,{size:22,bold:true,color:'#FFD23F'});
   D.y += 76;
   kvGrid(D, [['Forma de pago',r.e.formaPago||'-'],['Banco o institución',r.e.banco||'-'],['Número de cuenta',r.e.cuenta||'-']], 3);
-  if(r.obs || (r.multas||[]).length || (r.deudas||[]).length){
+  if(r.obs || (r.bonos||[]).length || (r.multas||[]).length || (r.deudas||[]).length){
     section(D, 'Observaciones');
     if(r.obs) paragraph(D, r.obs);
+    if((r.bonos||[]).length){ paragraph(D, 'Detalle de bonos:', 9); r.bonos.forEach(x=>paragraph(D, `•  ${bonNombre(x)} (${pmoney(x.monto)})`, 9)); }
     if((r.multas||[]).length){ paragraph(D, 'Detalle de descuentos por multas, sanciones y faltantes:', 9); r.multas.forEach(m=>paragraph(D, `•  ${fd(m.fecha)}, ${TIPOS[m.tipo]?.label||m.tipo}: ${m.motivo} (${pmoney(m.monto)})`, 9)); }
     if((r.deudas||[]).length){ paragraph(D, 'Detalle de anticipos, préstamos y deudas:', 9); r.deudas.forEach(x=>paragraph(D, `•  ${DEU_TIPOS[x.tipo]||x.tipo}: ${x.concepto} (${pmoney(x.monto)}). Saldo pendiente: ${pmoney(Math.max(0,r2((x.saldoAntes||0)-(+x.monto||0))))}`, 9)); }
   }
@@ -1774,7 +1781,7 @@ async function pdfRol(r){
 }
 
 async function openRol(id){
-  if(S.rol[id] && S.rol[id].estado==='borrador'){ const ar = await autoRol(S.rol[id].empId, id); if(ar.n) toast('Se agregaron al rol descuentos nuevos (multas, permisos o anticipos).'); }
+  if(S.rol[id] && S.rol[id].estado==='borrador'){ const ar = await autoRol(S.rol[id].empId, id); if(ar.n) toast('Se agregaron al rol registros nuevos (bonos, multas, permisos o anticipos).'); }
   const r = S.rol[id]; if(!r) return;
   ED = {r:clone(r), orig:new Set((r.multas||[]).map(m=>m.id))};
   openLayer(rolModal(), true);
@@ -1963,13 +1970,14 @@ document.addEventListener('input', e=>{
 });
 
 /* ================= v3: inventario, multiagencia, pestañas de personal ================= */
-const PERSON_TABS = [['personal','Equipo'],['permisos','Permisos'],['roles','Roles de pago'],['deudas','Anticipos y deudas'],['multas','Multas y sanciones'],['cumple','Cumpleaños'],['bienes','Bienes a cargo']];
+const PERSON_TABS = [['personal','Equipo'],['permisos','Permisos'],['roles','Roles de pago'],['bonos','Bonos'],['deudas','Anticipos y deudas'],['multas','Multas y sanciones'],['cumple','Cumpleaños'],['bienes','Bienes a cargo']];
 const CAJA_TABS = [['caja','Cajas'],['multi','Multiagencia']];
 function subTabs(tabs){
   const badge = k => {
     if(k==='multas'){ const n=Object.values(S.mul).filter(m=>m.estado==='pendiente').length; return n?` <span class="sbadge">${n}</span>`:''; }
     if(k==='permisos'){ const n=Object.values(S.per).filter(p=>p.estado==='solicitado').length; const f=activeEmps().filter(e=>Object.values(S.per).some(p=>p.empId===e.id&&enDia(p,todayS()))).length; return n?` <span class="sbadge">${n}</span>`:(f?` <span class="sbadge mute">${f} fuera</span>`:''); }
     if(k==='deudas'){ const n=new Set(allDeudas().filter(x=>deuEstado(x.d)!=='pagada').map(x=>x.e.id)).size; return n?` <span class="sbadge mute">${n}</span>`:''; }
+    if(k==='bonos'){ const n=allBonos().filter(x=>['pendiente','fuera'].includes(bonEstado(x.e,x.b).k)).length; return n?` <span class="sbadge mute">${n}</span>`:''; }
     if(k==='cumple'){ const n=bdays().filter(x=>x.b.days<=7).length; return n?` <span class="sbadge">${n}</span>`:''; }
     if(k==='bienes'){ const n=Object.values(S.inv).filter(i=>i.responsable && i.estado!=='baja').length; return n?` <span class="sbadge mute">${n}</span>`:''; }
     if(k==='multi'){ const n=S.cfg.multi.length; return n?` <span class="sbadge mute">${n}</span>`:''; }
@@ -2282,7 +2290,7 @@ const SHEETS_URL = (window.BENDERAM_SHEETS_URL || '').trim();
 const SKEY = 'benderam-sesion';
 let SES = null, inflight = 0, BATCH = [], btimer = null, QUEUE = Promise.resolve(), refreshTimer = null;
 const AREA_L = {personal:'Personal y nómina', caja:'Cuadres de caja y multiagencia', finanzas:'Finanzas', agencias:'Agencias', inventario:'Inventario', empresa:'Empresa y configuración', reportes:'Reportes de actividades (solo ve los suyos)', recargas:'Operador (recargas, su caja y extracciones que ejecuta)', extracciones:'Extracciones (solicita y paga)', contabilidad:'Contabilidad de operadores y extracciones'};
-const AREA_OF = {resumen:'personal', personal:'personal', permisos:'personal', roles:'personal', deudas:'personal', multas:'personal', cumple:'personal', bienes:'personal', caja:'caja', multi:'caja', finanzas:'finanzas', agencias:'agencias', inventario:'inventario', empresa:'empresa', reportes:'reportes'};
+const AREA_OF = {resumen:'personal', personal:'personal', permisos:'personal', roles:'personal', bonos:'personal', deudas:'personal', multas:'personal', cumple:'personal', bienes:'personal', caja:'caja', multi:'caja', finanzas:'finanzas', agencias:'agencias', inventario:'inventario', empresa:'empresa', reportes:'reportes'};
 const isGerente = () => mode!=='sheet' || (SES && SES.rol==='gerente');
 const can = area => mode!=='sheet' || isGerente() || !!(SES && SES.areas && SES.areas.includes(area));
 const RC_AREAS = ['recargas','contabilidad','extracciones'];
@@ -3394,6 +3402,134 @@ Object.assign(ACT, {
 document.addEventListener('submit', e=>{ if(e.target.id==='deuForm') submitDeu(e.target); if(e.target.id==='abonoForm') submitAbono(e.target); });
 
 
+/* ================= v21: bonos ================= */
+/* Se guardan en la ficha del colaborador (emp.bonos). El estado no se guarda: se lee del rol que contiene el bono. */
+const BON_TIPOS = {metas:'Bono por cumplimiento de metas', desempeno:'Bono por desempeño', puntualidad:'Bono de puntualidad', ventas:'Bono por ventas', navidad:'Bono navideño', transporte:'Bono de transporte', alimentacion:'Bono de alimentación', otro:'Otro bono'};
+const bonNombre = b => b.tipo==='otro' && b.concepto ? b.concepto : (BON_TIPOS[b.tipo]||b.tipo) + (b.concepto ? ': '+b.concepto : '');
+const allBonos = () => Object.values(S.emp).flatMap(e=>(e.bonos||[]).map(b=>({e, b})));
+const bonRol = (empId, id) => Object.values(S.rol).find(r=>r.empId===empId && (r.bonos||[]).some(x=>x.id===id));
+const bonEnPeriodo = (b, ym, n, frec) => b.ym===ym && (frec!=='quincenal' || (+b.n||2)===+n);
+const bonRolDestino = (e, b) => Object.values(S.rol).find(r=>r.empId===e.id && bonEnPeriodo(b, r.ym, r.n, r.frecuencia));
+const bonPeriodo = (e, b) => monthLabel(b.ym) + (e.frecuencia==='quincenal' ? `, ${(+b.n||2)===1?'1.ª':'2.ª'} quincena` : '');
+function bonosParaRol(empId, ym, rolId, n, frecuencia){
+  const e = S.emp[empId]; if(!e) return [];
+  return (e.bonos||[]).filter(b=>{ if(!bonEnPeriodo(b, ym, n, frecuencia||e.frecuencia)) return false; const r = bonRol(empId, b.id); return !r || r.id===rolId; }).map(b=>({id:b.id, tipo:b.tipo, concepto:b.concepto||'', monto:r2(b.monto)}));
+}
+function bonEstado(e, b){
+  const r = bonRol(e.id, b.id);
+  if(r) return r.estado==='pagado' ? {k:'pagado', cls:'ok', label:'Pagado', r} : {k:'enrol', cls:'aplicada', label:`En rol N.º ${pad(r.numero,6)}`, r};
+  const d = bonRolDestino(e, b);
+  if(d) return {k:'fuera', cls:'bad', label:'Fuera del rol', r:d};
+  return {k:'pendiente', cls:'pendiente', label:'Pendiente'};
+}
+const bonBloqueado = st => !!st.r && st.k!=='fuera' && st.r.estado!=='borrador';
+async function putBonos(empId, bonos){ await put('emp', empId, {...S.emp[empId], bonos, actualizado:new Date().toISOString()}); }
+/* Lleva a los roles en borrador el cambio o la eliminación de un bono que ya tenían */
+async function syncBonoRol(empId, id){
+  const e = S.emp[empId], b = (e.bonos||[]).find(x=>x.id===id);
+  for(const r0 of Object.values(S.rol).filter(r=>r.empId===empId && r.estado==='borrador' && (r.bonos||[]).some(x=>x.id===id))){
+    const r = clone(r0);
+    r.bonos = b && bonEnPeriodo(b, r.ym, r.n, r.frecuencia) ? r.bonos.map(x=>x.id===id ? {id, tipo:b.tipo, concepto:b.concepto||'', monto:r2(b.monto)} : x) : r.bonos.filter(x=>x.id!==id);
+    calc(r); r.actualizado = new Date().toISOString(); await put('rol', r.id, r);
+  }
+}
+
+VIEWS.bonos = function(){
+  const all = allBonos().map(x=>({...x, st:bonEstado(x.e, x.b)}));
+  const btn = `<button class="btn gold" data-act="bon-new" ${activeEmps().length?'':'disabled'}>Registrar bono</button>`;
+  const head = `<header class="vh"><div><h1>Bonos</h1><p class="sub">Elige al colaborador, el bono y el monto. Se suma solo a los ingresos de su rol de pago del mes que indiques.</p></div>
+    <div class="acts">${all.length?'<button class="btn" data-act="bon-export">Exportar CSV</button>':''}${btn}</div></header>`;
+  if(!all.length) return head + emptyBlock('Sin bonos registrados', activeEmps().length ? 'Registra el primer bono y aparecerá en el rol de pago del colaborador.' : 'Primero registra colaboradores en Equipo.', activeEmps().length?btn:'');
+  const F = {pendientes:['Pendientes',x=>x.st.k==='pendiente'||x.st.k==='fuera'], enrol:['En rol',x=>x.st.k==='enrol'], pagados:['Pagados',x=>x.st.k==='pagado'], todos:['Todos',()=>true]};
+  if(!F[UI.bonF]) UI.bonF = 'todos';
+  const list = all.filter(F[UI.bonF][1]).sort((a,b)=>b.b.ym.localeCompare(a.b.ym) || a.e.nombre.localeCompare(b.e.nombre));
+  const ym = todayYM(), mes = all.filter(x=>x.b.ym===ym), tot = f => money(sum(all.filter(f).map(x=>x.b.monto)));
+  return head + `
+  <section class="strip">
+    <div class="hl"><small>Bonos de ${esc(monthLabel(ym).toLowerCase())}</small><b class="num">${money(sum(mes.map(x=>x.b.monto)))}</b><em>${mes.length} ${mes.length===1?'bono':'bonos'}</em></div>
+    <div><small>Pendiente</small><b class="num">${tot(F.pendientes[1])}</b><em>Todavía no está en un rol</em></div>
+    <div><small>En rol, sin pagar</small><b class="num">${tot(F.enrol[1])}</b></div>
+    <div><small>Ya pagado</small><b class="num">${tot(F.pagados[1])}</b></div>
+  </section>
+  <div class="toolbar"><div class="tabs">${Object.entries(F).map(([k,[l,f]])=>`<button class="tab ${UI.bonF===k?'on':''}" data-act="bon-f" data-id="${k}">${l} <span>${all.filter(f).length}</span></button>`).join('')}</div></div>
+  ${list.length?`<div class="tw"><table class="t"><thead><tr><th>Colaborador</th><th>Bono</th><th>Se paga en</th><th class="r">Monto</th><th>Estado</th><th></th></tr></thead><tbody>
+  ${list.map(({e,b,st})=>`<tr>
+    <td style="min-width:170px"><b style="white-space:normal">${esc(e.nombre)}</b><small>${esc(deptName(e.dept))}</small></td>
+    <td>${esc(BON_TIPOS[b.tipo]||b.tipo)}${b.concepto?`<small>${esc(b.concepto)}</small>`:''}</td>
+    <td>${esc(bonPeriodo(e, b))}</td>
+    <td class="r num"><b class="pos">${money(b.monto)}</b></td>
+    <td><span class="pill ${st.cls}">${esc(st.label)}</span></td>
+    <td><div class="rowacts">${st.r?`<button class="btn sm quiet" data-act="open-rol" data-id="${st.r.id}">Ver rol</button>`:''}${bonBloqueado(st)?'':`<button class="btn sm" data-act="bon-edit" data-emp="${e.id}" data-id="${b.id}">Editar</button><button class="btn sm quiet bad" data-act="bon-del" data-emp="${e.id}" data-id="${b.id}">Eliminar</button>`}</div></td></tr>`).join('')}
+  </tbody></table></div>`:`<div class="empty"><h2>Nada en este filtro</h2><p>Cambia de pestaña para ver los demás bonos.</p></div>`}`;
+};
+function bonForm(empId, id){
+  const e0 = S.emp[empId];
+  const b = id && e0 ? (e0.bonos||[]).find(x=>x.id===id) : {tipo:'metas', concepto:'', monto:'', ym:todayYM(), n:2};
+  if(!b) return;
+  const inp = inpF(b,'b'), sel = selF(b,'b');
+  const emps = activeEmps(); if(e0 && !emps.includes(e0)) emps.push(e0);
+  openLayer(`<form class="drawer" id="bonForm" data-id="${id||''}" data-emp="${id?empId:''}" role="dialog" aria-modal="true" aria-labelledby="bT" novalidate>
+    <div class="dh"><h2 id="bT">${id?'Editar bono de '+esc(shortName(e0.nombre)):'Registrar bono'}</h2><button type="button" class="x" data-act="close" aria-label="Cerrar">×</button></div>
+    <div class="db"><div class="fg">
+      <div class="f full" data-f="empId"><label for="b_emp">Colaborador</label><select id="b_emp" name="empId" ${id?'disabled':''}>${opts(emps.map(e=>[e.id,e.nombre]), empId, 'Elige un colaborador')}</select><div class="err"></div></div>
+      ${sel('tipo','Bono',opts(Object.entries(BON_TIPOS), b.tipo),'full')}
+      ${inp('concepto','Detalle','text','placeholder="Ejemplo: superó la meta de agencias"','full','Opcional. Si eliges "Otro bono", escribe aquí su nombre.')}
+      ${inp('monto','Monto (USD)','number','step="0.01" min="0" inputmode="decimal"')}
+      ${inp('ym','Pagar en el rol de','month')}
+      <div class="f full" id="bonQ" hidden><label for="b_n">Quincena</label><select id="b_n" name="n">${opts([['1','Primera quincena'],['2','Segunda quincena']], String(+b.n||2))}</select></div>
+      <div class="full calcbox" id="bonCalc"></div>
+    </div></div>
+    <div class="df">${id?`<button type="button" class="btn bad quiet" data-act="bon-del" data-emp="${empId}" data-id="${id}" style="margin-right:auto">Eliminar</button>`:''}<button type="button" class="btn" data-act="close">Cancelar</button><button type="submit" class="btn gold">${id?'Guardar cambios':'Registrar bono'}</button></div></form>`);
+  const f = $('#bonForm');
+  const sync = ()=>{
+    const v = Object.fromEntries(new FormData(f).entries()), e = S.emp[f.dataset.emp || v.empId];
+    $('#bonQ').hidden = !(e && e.frecuencia==='quincenal');
+    $('#bonCalc').textContent = !e ? 'Elige al colaborador.' : !(+v.monto>0) ? 'Escribe el monto del bono.' : !v.ym ? 'Elige el mes del rol.'
+      : `Se sumarán ${money(v.monto)} al rol de ${shortName(e.nombre)}: ${bonPeriodo(e, v).toLowerCase()}.${payable(e)?'':' Atención: no tiene sueldo registrado, así que todavía no se le puede generar rol.'}`;
+  };
+  f.addEventListener('input', sync); f.addEventListener('change', sync); sync();
+}
+async function submitBon(f){
+  const v = Object.fromEntries(new FormData(f).entries());
+  const empId = f.dataset.emp || v.empId, id = f.dataset.id || uid('b'), e = S.emp[empId];
+  const con = (v.concepto||'').trim(), errs = {};
+  if(!e) errs.empId = 'Elige al colaborador.';
+  if(!(r2(v.monto)>0)) errs.monto = 'Escribe un monto mayor a cero.';
+  if(v.tipo==='otro' && !con) errs.concepto = 'Escribe el nombre del bono.';
+  if(!/^\d{4}-\d{2}$/.test(v.ym||'')) errs.ym = 'Elige el mes del rol.';
+  else if(e){
+    const d = bonRolDestino(e, v);
+    if(d && d.estado==='pagado') errs.ym = 'El rol de ese período ya está pagado. Elige otro mes.';
+    else if(!periods(e, v.ym).some(p=>e.frecuencia!=='quincenal' || p.n===+v.n)) errs.ym = 'El colaborador no trabaja en ese período.';
+  }
+  if(markErrors(f, errs)) return;
+  const list = (e.bonos||[]).slice(), ix = list.findIndex(x=>x.id===id);
+  if(ix>=0 && bonBloqueado(bonEstado(e, list[ix]))){ toast('El rol de este bono ya está aprobado o pagado. Vuélvelo a borrador para cambiarlo.', true); return; }
+  const prev = ix>=0 ? list[ix] : {creado:new Date().toISOString(), registradoPor:SES?SES.nombre:''};
+  const b = {...prev, id, tipo:v.tipo, concepto:con, monto:r2(v.monto), ym:v.ym, n:e.frecuencia==='quincenal'?+v.n:null};
+  if(ix>=0) list[ix] = b; else list.push(b);
+  const editado = !!f.dataset.id;
+  closeLayer(); await putBonos(empId, list); await syncBonoRol(empId, id); const ar = await autoRol(empId); render();
+  const st = bonEstado(S.emp[empId], b);
+  toast((editado ? 'Bono actualizado.' : `Bono de ${money(b.monto)} registrado.`) + (st.k==='enrol' ? ' Ya está en su rol en borrador.' : st.k==='fuera' ? (st.r.estado==='aprobado' ? ' Su rol ya está aprobado: vuélvelo a borrador para incluirlo.' : ' No está incluido en su rol: ábrelo y pulsa Agregar bonos.') : ''));
+}
+Object.assign(ACT, {
+  'bon-new':()=>bonForm(null),
+  'bon-edit':d=>bonForm(d.emp, d.id),
+  'bon-f':d=>{ UI.bonF=d.id; render(); },
+  'bon-del':async d=>{ const e = S.emp[d.emp], b = (e.bonos||[]).find(x=>x.id===d.id); if(!b) return;
+    if(bonBloqueado(bonEstado(e, b))){ toast('El rol de este bono ya está aprobado o pagado. Vuélvelo a borrador para eliminarlo.', true); return; }
+    if(!(await ask('Eliminar bono', `Se borrará ${bonNombre(b)} de ${e.nombre} por ${money(b.monto)}. Si está en un rol en borrador, también se quita de ahí.`, 'Eliminar', true))) return;
+    closeLayer(); await putBonos(d.emp, S.emp[d.emp].bonos.filter(x=>x.id!==d.id)); await syncBonoRol(d.emp, d.id); render(); toast('Bono eliminado'); },
+  'bon-export':()=>{ const out=[['Colaborador','Cédula','Departamento','Bono','Detalle','Se paga en','Monto','Estado']];
+    allBonos().sort((a,b)=>a.b.ym.localeCompare(b.b.ym)||a.e.nombre.localeCompare(b.e.nombre)).forEach(({e,b})=>out.push([e.nombre,e.cedula,deptName(e.dept),BON_TIPOS[b.tipo]||b.tipo,b.concepto||'',bonPeriodo(e,b),NF.format(+b.monto||0),bonEstado(e,b).label]));
+    saveFile(`bonos-${todayS()}.csv`, csv(out), 'text/csv'); },
+  'rol-refresh-bon':()=>{ const r = ED.r, add = bonosParaRol(r.empId, r.ym, r.id, r.n, r.frecuencia).filter(x=>!(r.bonos||[]).some(y=>y.id===x.id)); r.bonos = [...(r.bonos||[]), ...add]; r.excl = (r.excl||[]).filter(x=>!add.some(b=>b.id===x)); calc(r); refreshRolModal(); toast(`${add.length} ${add.length===1?'bono agregado':'bonos agregados'}. Guarda para confirmar.`); },
+  'rol-rm-bon':d=>{ const r = ED.r; r.excl = [...new Set([...(r.excl||[]), d.id])]; r.bonos = (r.bonos||[]).filter(x=>x.id!==d.id); calc(r); refreshRolModal(); }
+});
+document.addEventListener('submit', e=>{ if(e.target.id==='bonForm') submitBon(e.target); });
+
+
 /* ================= v11: fecha de pago editable ================= */
 function payBox(ym, rows){
   const groups = [];
@@ -3642,9 +3778,10 @@ async function autoRol(empId, onlyId){
     const ex = new Set(r0.excl||[]);
     const addM = pendingMultas(empId, r0.hasta).filter(m=>!ex.has(m.id) && !(r0.multas||[]).some(x=>x.id===m.id));
     const addD = deudasParaRol(empId, r0.ym, r0.id, r0.n, r0.frecuencia).filter(x=>!ex.has(x.id) && !(r0.deudas||[]).some(y=>y.id===x.id));
-    if(!addM.length && !addD.length) continue;
+    const addB = bonosParaRol(empId, r0.ym, r0.id, r0.n, r0.frecuencia).filter(x=>!ex.has(x.id) && !(r0.bonos||[]).some(y=>y.id===x.id));
+    if(!addM.length && !addD.length && !addB.length) continue;
     if(r0.estado!=='borrador'){ apro++; continue; }
-    const r = clone(r0); r.multas = [...(r.multas||[]), ...addM.map(snapMulta)]; r.deudas = [...(r.deudas||[]), ...addD]; calc(r); r.actualizado = new Date().toISOString();
+    const r = clone(r0); r.multas = [...(r.multas||[]), ...addM.map(snapMulta)]; r.deudas = [...(r.deudas||[]), ...addD]; r.bonos = [...(r.bonos||[]), ...addB]; calc(r); r.actualizado = new Date().toISOString();
     await put('rol', r.id, r);
     for(const m of addM) await put('mul', m.id, {...S.mul[m.id], estado:'aplicada', rolId:r.id});
     await syncDeudasRol(r); n++;
@@ -3780,7 +3917,7 @@ async function regenRol(r0){
   await syncDeudasRol(r);
   return 'ok';
 }
-const regenMsg = 'Se recalcula con los datos actuales: sueldo, días trabajados (mes de 30 días), fecha de pago, multas, permisos, faltantes, daños, anticipos y deudas. Se conservan el número del rol y lo que escribiste a mano en comisiones, bonos, horas extra y otros valores. El rol queda en borrador para que lo revises y lo apruebes.';
+const regenMsg = 'Se recalcula con los datos actuales: sueldo, días trabajados (mes de 30 días), fecha de pago, bonos registrados, multas, permisos, faltantes, daños, anticipos y deudas. Se conservan el número del rol y lo que escribiste a mano en comisiones, bonificaciones, horas extra y otros valores. El rol queda en borrador para que lo revises y lo apruebes.';
 Object.assign(ACT, {
   'rol-regen':async ()=>{ const r0 = S.rol[ED.r.id]; if(!r0) return;
     if(!(await ask('Volver a generar este rol', (r0.estado==='pagado'?'Este rol está marcado como PAGADO: volverá a borrador. ':r0.estado==='aprobado'?'Este rol está aprobado: volverá a borrador. ':'') + regenMsg, 'Volver a generar', r0.estado==='pagado'))) return;
